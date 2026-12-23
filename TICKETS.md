@@ -11,7 +11,7 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 - [x] **11. Bigger batches.** Up to 50 versions, with a disk space check and a cancel button.
 
 ## Text and look
-- [ ] **12. Show lyrics, hook, both or neither.** Plus a separate text color.
+- [x] **12. Show lyrics, hook, both or neither.** Plus a separate text color.
 - [ ] **13. Caption styles, set 1.** Four new original designs.
 - [ ] **14. Caption styles, set 2.** Four more, including handwritten and glitch-type looks.
 - [ ] **15. Film looks.** Widescreen bars, grain and vignette.

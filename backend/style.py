@@ -19,6 +19,8 @@ class Style(BaseModel):
 
     # Versions take turns through these.
     caption_styles: list[CaptionStyle] = Field(["bold"], min_length=1)
+    show: Literal["both", "lyrics", "hook", "none"] = "both"
+    text_color: str = Field("#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
     accent: str = Field("#ffd400", pattern=r"^#[0-9a-fA-F]{6}$")
     safe_zone: bool = True
 

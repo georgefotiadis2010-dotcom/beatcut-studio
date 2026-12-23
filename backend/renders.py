@@ -117,14 +117,15 @@ def start(project: dict) -> dict:
         raise RenderRefused("Add or select at least one clip in the Footage tab first.")
     _check_space(project)
 
-    words = _caption_words(project)
+    wants_lyrics = project["style"]["show"] in ("both", "lyrics")
+    words = _caption_words(project) if wants_lyrics else []
     job = {
         "state": "running",
         "current": 1,
         "total": project["style"]["variant_count"],
         "progress": 0.0,
         "error": None,
-        "note": None if words else "Made without captions, because this section has no lyrics yet.",
+        "note": None if words or not wants_lyrics else "Made without captions, because this section has no lyrics yet.",
     }
     with _lock:
         if any(j["state"] == "running" for j in _jobs.values()):
@@ -149,10 +150,12 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
             for number in range(1, job["total"] + 1):
                 job.update(current=number, progress=0.0)
                 hook, look = look_for(style, number)
+                if style["show"] in ("lyrics", "none"):
+                    hook = ""
                 engine.generate_ass_subtitles(
                     words, hook, look, style["accent"], captions,
                     hook_size=style["hook_size"], hook_position=style["hook_position"],
-                    safe_zone=style["safe_zone"],
+                    safe_zone=style["safe_zone"], text_hex=style["text_color"],
                 )
                 engine.render_variant(
                     config.AUDIO_DIR / project["audio_file"], *trim,

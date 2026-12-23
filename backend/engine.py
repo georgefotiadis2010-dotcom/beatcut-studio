@@ -139,11 +139,12 @@ def generate_ass_subtitles(
     hook_size: int = 84,
     hook_position: str = "top",
     safe_zone: bool = True,
+    text_hex: str = "#ffffff",
 ) -> None:
     """Write a 1080x1920 .ass file with word-timed captions and the opening hook."""
     style = CAPTION_STYLES[style_preset]
     accent = _ass_color(accent_hex)
-    white = "&HFFFFFF&"
+    plain = _ass_color(text_hex)
     margin_v = round(HEIGHT * style["bottom"][0 if safe_zone else 1])
     hook_top = round(HEIGHT * HOOK_TOP[hook_position])
     events: list[str] = []
@@ -196,7 +197,7 @@ def generate_ass_subtitles(
                 elif j > i and style_preset == "minimal":
                     tag = r"\alpha&HFF&"  # not sung yet: keeps its space but stays hidden
                 else:
-                    tag = rf"\1c{white}\fscx100\fscy100"
+                    tag = rf"\1c{plain}\fscx100\fscy100"
                 parts.append(f"{{{tag}}}{label}")
             add(0, word["start"], end, "Caption", f"{{{size}}}" + " ".join(parts))
 
@@ -204,12 +205,12 @@ def generate_ass_subtitles(
                    outline: float, shadow: float, align: int, margin: int) -> str:
         edge = "&H00FFFFFF" if box else "&H00000000"
         return (
-            f"Style: {name},{font},{round(size * ASS_FONT_SCALE)},{primary},&H00FFFFFF,"
+            f"Style: {name},{font},{round(size * ASS_FONT_SCALE)},{primary},&H00{plain[2:-1]},"
             f"{edge},&H80000000,0,0,0,0,100,100,0,0,{3 if box else 1},{outline},{shadow},"
             f"{align},{SIDE_MARGIN},{SIDE_MARGIN},{margin},1"
         )
 
-    primary = "&H00" + (accent if style_preset == "karaoke" else white).strip("&H")
+    primary = "&H00" + (accent if style_preset == "karaoke" else plain)[2:-1]
     header = [
         "[Script Info]",
         "ScriptType: v4.00+",

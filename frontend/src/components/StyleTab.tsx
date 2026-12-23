@@ -91,21 +91,23 @@ function Toggle({ label, hint, checked, onChange }: ToggleProps) {
   )
 }
 
-function AccentPicker({ value, onChange }: { value: string; onChange: (hex: string) => void }) {
+type ColorProps = { label: string; value: string; onChange: (hex: string) => void }
+
+function ColorPicker({ label, value, onChange }: ColorProps) {
   const [text, setText] = useState(value)
   useEffect(() => setText(value), [value])
   return (
     <div className="flex items-center gap-3 text-sm">
-      <span className="flex-1 text-zinc-400">Accent color</span>
+      <span className="flex-1 text-zinc-400">{label}</span>
       <input
         type="color"
-        aria-label="Pick accent color"
+        aria-label={`Pick ${label.toLowerCase()}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="h-8 w-10 cursor-pointer rounded border border-line bg-transparent"
       />
       <input
-        aria-label="Accent color hex code"
+        aria-label={`${label} hex code`}
         value={text}
         maxLength={7}
         spellCheck={false}
@@ -170,6 +172,20 @@ export default function StyleTab({ style, onChange, onHookShown, onLookShown }: 
         {style.cut_density === 'dynamic' && (
           <p className="text-xs text-zinc-400">Cuts faster in loud parts and slower in quiet ones.</p>
         )}
+      </Section>
+
+      <Section title="Text on screen">
+        <Choice
+          label="Text on screen"
+          value={style.show}
+          options={[
+            { value: 'both', label: 'Both' },
+            { value: 'lyrics', label: 'Lyrics' },
+            { value: 'hook', label: 'Hook' },
+            { value: 'none', label: 'None' },
+          ]}
+          onChange={(show) => set({ show })}
+        />
       </Section>
 
       <Section title="Hooks">
@@ -256,7 +272,12 @@ export default function StyleTab({ style, onChange, onHookShown, onLookShown }: 
         <p className="text-xs text-zinc-400">
           {looks.length > 1 ? 'Your videos take turns through these styles.' : 'Pick more than one to mix styles across your videos.'}
         </p>
-        <AccentPicker value={style.accent} onChange={(accent) => set({ accent })} />
+        <ColorPicker
+          label="Text color"
+          value={style.text_color}
+          onChange={(text_color) => set({ text_color })}
+        />
+        <ColorPicker label="Accent color" value={style.accent} onChange={(accent) => set({ accent })} />
         <Toggle
           label="Keep in safe zone"
           hint="Raises captions above the TikTok and Reels buttons."

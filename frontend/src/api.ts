@@ -21,6 +21,8 @@ export type Style = {
   hook_position: 'top' | 'upper-mid' | 'center'
   /** Versions take turns through these. */
   caption_styles: CaptionStyle[]
+  show: 'both' | 'lyrics' | 'hook' | 'none'
+  text_color: string
   accent: string
   safe_zone: boolean
   beat_zoom: boolean

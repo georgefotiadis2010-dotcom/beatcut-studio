@@ -35,7 +35,7 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
 
   const colorOf = (word: number) => {
     const lit = look === 'karaoke' ? word <= ACTIVE_WORD : word === ACTIVE_WORD
-    return lit ? style.accent : '#ffffff'
+    return lit ? style.accent : style.text_color
   }
 
   return (
@@ -53,7 +53,7 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
           />
         )}
         <div className="absolute inset-0 bg-black" style={{ opacity: style.dark_overlay / 100 }} />
-        {hook.trim() && (
+        {(style.show === 'both' || style.show === 'hook') && hook.trim() && (
           <p
             className="absolute inset-x-[11%] font-bold text-balance break-words whitespace-pre-wrap text-black"
             style={{
@@ -67,7 +67,7 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
             </span>
           </p>
         )}
-        <p
+        {(style.show === 'both' || style.show === 'lyrics') && <p
           className="absolute inset-x-0 whitespace-nowrap"
           style={{
             bottom: caption.bottom[style.safe_zone ? 0 : 1],
@@ -89,7 +89,7 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
               {word}{' '}
             </span>
           ))}
-        </p>
+        </p>}
       </div>
       <figcaption className="text-xs text-zinc-400">Style preview with sample captions</figcaption>
     </figure>
