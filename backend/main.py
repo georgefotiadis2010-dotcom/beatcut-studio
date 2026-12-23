@@ -129,8 +129,8 @@ def require_project(project_id: str) -> dict:
     project = store.get_project(project_id)
     if project is None:
         raise HTTPException(404, "Project not found.")
-    # Projects made before style settings existed start from the defaults.
-    project.setdefault("style", Style().model_dump())
+    # Fill in settings added since the project was saved.
+    project["style"] = {**Style().model_dump(), **project.get("style", {})}
     return project
 
 

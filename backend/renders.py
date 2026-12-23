@@ -42,6 +42,12 @@ def _caption_words(project: dict) -> list[dict]:
     return words
 
 
+def hook_for(style: dict, number: int) -> str:
+    """The hook for one version. Versions take turns through the hooks that aren't blank."""
+    hooks = [h for h in [style["hook_text"], *style.get("more_hooks", [])] if h.strip()]
+    return hooks[(number - 1) % len(hooks)] if hooks else ""
+
+
 def start(project: dict) -> dict:
     if project["trim_start"] is None or project["trim_end"] is None:
         raise RenderRefused("Choose a section of the song in the Audio tab first.")
@@ -80,13 +86,13 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
         )
         with tempfile.TemporaryDirectory(prefix="beatcut-") as temp:
             captions = Path(temp) / "captions.ass"
-            engine.generate_ass_subtitles(
-                words, style["hook_text"], style["caption_style"], style["accent"], captions,
-                hook_size=style["hook_size"], hook_position=style["hook_position"],
-                safe_zone=style["safe_zone"],
-            )
             for number in range(1, job["total"] + 1):
                 job.update(current=number, progress=0.0)
+                engine.generate_ass_subtitles(
+                    words, hook_for(style, number), style["caption_style"], style["accent"], captions,
+                    hook_size=style["hook_size"], hook_position=style["hook_position"],
+                    safe_zone=style["safe_zone"],
+                )
                 engine.render_variant(
                     config.AUDIO_DIR / project["audio_file"], *trim,
                     [clips.clip_path(c) for c in footage], plan, captions,

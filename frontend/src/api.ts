@@ -13,6 +13,8 @@ export type Lyrics = {
 export type Style = {
   cut_density: '1' | '2' | '4' | 'dynamic'
   hook_text: string
+  /** Extra hooks; versions take turns through hook_text and these. */
+  more_hooks: string[]
   hook_size: number
   hook_position: 'top' | 'upper-mid' | 'center'
   caption_style: 'bold' | 'minimal' | 'karaoke'

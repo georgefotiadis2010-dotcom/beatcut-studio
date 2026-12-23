@@ -31,6 +31,8 @@ export default function App() {
   const [project, setProject] = useState<Project | null>(null)
   const [trim, setTrim] = useState<Trim | null>(null)
   const [style, setStyle] = useState<Style | null>(null)
+  // Which hook the style preview shows: the one last clicked into.
+  const [hookIndex, setHookIndex] = useState(0)
   const unsaved = useRef<{ id: string; style: Style } | null>(null)
   const saving = useRef(false)
   const [excluded, setExcluded] = useState<string[]>([])
@@ -77,6 +79,7 @@ export default function App() {
     localStorage.setItem(LAST_PROJECT, next.id)
     setProject(next)
     setStyle(next.style)
+    setHookIndex(0)
     setExcluded(next.excluded_clips ?? [])
     if (next.trim_start !== null && next.trim_end !== null) {
       setTrim({ start: next.trim_start, end: next.trim_end })
@@ -219,7 +222,7 @@ export default function App() {
             </div>
             <div role="tabpanel" hidden={tab !== 'Style & Hook'}>
               {project && style ? (
-                <StyleTab style={style} onChange={(next) => changeStyle(project.id, next)} />
+                <StyleTab style={style} onHookShown={setHookIndex} onChange={(next) => changeStyle(project.id, next)} />
               ) : (
                 <p className="py-12 text-center text-sm text-zinc-400">Add a song in the Audio tab first.</p>
               )}
@@ -230,7 +233,7 @@ export default function App() {
         <main className="flex min-w-0 flex-1 items-center justify-center p-6">
           {project && style ? (
             tab === 'Style & Hook' && previewing ? (
-              <StylePreview style={style} bpm={project.bpm} />
+              <StylePreview style={style} hook={[style.hook_text, ...style.more_hooks][hookIndex] ?? ''} bpm={project.bpm} />
             ) : (
               <VideoStage
                 key={project.id}

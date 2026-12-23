@@ -16,7 +16,7 @@ const CAPTIONS = {
 const ACTIVE_WORD = 1
 const LINE_HEIGHT = 1.366 // matches how the renderer spaces Avenir Next
 
-export default function StylePreview({ style, bpm }: { style: Style; bpm: number }) {
+export default function StylePreview({ style, hook, bpm }: { style: Style; hook: string; bpm: number }) {
   const [thumb, setThumb] = useState<string | null>(null)
   const caption = CAPTIONS[style.caption_style]
 
@@ -51,7 +51,7 @@ export default function StylePreview({ style, bpm }: { style: Style; bpm: number
           />
         )}
         <div className="absolute inset-0 bg-black" style={{ opacity: style.dark_overlay / 100 }} />
-        {style.hook_text.trim() && (
+        {hook.trim() && (
           <p
             className="absolute inset-x-[11%] font-bold text-balance break-words whitespace-pre-wrap text-black"
             style={{
@@ -61,7 +61,7 @@ export default function StylePreview({ style, bpm }: { style: Style; bpm: number
             }}
           >
             <span className="bg-white box-decoration-clone" style={{ padding: `0 ${px(14)}` }}>
-              {style.hook_text.trim()}
+              {hook.trim()}
             </span>
           </p>
         )}

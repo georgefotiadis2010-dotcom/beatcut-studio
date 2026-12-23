@@ -1,3 +1,4 @@
+import { Plus, X } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { Style } from '../api'
 
@@ -120,10 +121,20 @@ function AccentPicker({ value, onChange }: { value: string; onChange: (hex: stri
   )
 }
 
-type Props = { style: Style; onChange: (style: Style) => void }
+const MAX_HOOKS = 5
 
-export default function StyleTab({ style, onChange }: Props) {
+type Props = {
+  style: Style
+  onChange: (style: Style) => void
+  /** Called with the hook being edited, so the preview can show it. */
+  onHookShown: (index: number) => void
+}
+
+export default function StyleTab({ style, onChange, onHookShown }: Props) {
   const set = (changes: Partial<Style>) => onChange({ ...style, ...changes })
+  const hooks = [style.hook_text, ...style.more_hooks]
+  const setHooks = ([hook_text, ...more_hooks]: string[]) => set({ hook_text, more_hooks })
+  const usedHooks = hooks.filter((h) => h.trim()).length
 
   return (
     <div className="space-y-5">
@@ -144,16 +155,52 @@ export default function StyleTab({ style, onChange }: Props) {
         )}
       </Section>
 
-      <Section title="Hook">
-        <textarea
-          aria-label="Hook text"
-          rows={2}
-          maxLength={120}
-          placeholder="Text shown for the first 3 seconds"
-          value={style.hook_text}
-          onChange={(e) => set({ hook_text: e.target.value })}
-          className="w-full resize-none rounded-md border border-line bg-bg px-3 py-2 text-sm placeholder:text-zinc-400"
-        />
+      <Section title="Hooks">
+        {hooks.map((hook, i) => (
+          <div key={i} className="relative">
+            <textarea
+              aria-label={`Hook ${i + 1}`}
+              rows={2}
+              maxLength={120}
+              placeholder={i === 0 ? 'Text shown for the first 3 seconds' : 'Another hook to try'}
+              value={hook}
+              onFocus={() => onHookShown(i)}
+              onChange={(e) => setHooks(hooks.map((h, j) => (j === i ? e.target.value : h)))}
+              className="w-full resize-none rounded-md border border-line bg-bg py-2 pr-9 pl-3 text-sm placeholder:text-zinc-400"
+            />
+            {hooks.length > 1 && (
+              <button
+                aria-label={`Remove hook ${i + 1}`}
+                onClick={() => {
+                  setHooks(hooks.filter((_, j) => j !== i))
+                  onHookShown(0)
+                }}
+                className="absolute top-1.5 right-1.5 rounded p-1 text-zinc-400 hover:bg-white/5 hover:text-ink"
+              >
+                <X size={14} aria-hidden />
+              </button>
+            )}
+          </div>
+        ))}
+        {hooks.length < MAX_HOOKS && (
+          <button
+            onClick={() => {
+              setHooks([...hooks, ''])
+              onHookShown(hooks.length)
+            }}
+            className="flex items-center gap-1.5 text-sm text-accent hover:brightness-110"
+          >
+            <Plus size={14} aria-hidden />
+            Add another hook
+          </button>
+        )}
+        {usedHooks > 1 && (
+          <p className="text-xs text-zinc-400">
+            {usedHooks > style.variant_count
+              ? `Only the first ${style.variant_count} of your ${usedHooks} hooks will be used. Generate more videos to use them all.`
+              : 'Each video uses the next hook in the list.'}
+          </p>
+        )}
         <Slider
           label="Size"
           value={style.hook_size}
