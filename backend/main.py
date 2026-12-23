@@ -17,6 +17,7 @@ import clips
 import config
 import lyrics
 import store
+from style import Style
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
 
@@ -106,6 +107,7 @@ def upload_audio(file: UploadFile) -> dict:
             "tempo_factor": 1,
             "trim_start": None,
             "trim_end": None,
+            "style": Style().model_dump(),
         }
         store.save_project(project)
     except analysis.AudioError as error:
@@ -122,6 +124,8 @@ def require_project(project_id: str) -> dict:
     project = store.get_project(project_id)
     if project is None:
         raise HTTPException(404, "Project not found.")
+    # Projects made before style settings existed start from the defaults.
+    project.setdefault("style", Style().model_dump())
     return project
 
 
@@ -168,6 +172,12 @@ def set_tempo(project_id: str, tempo: Tempo) -> dict:
     detected = require_project(project_id)["detected"]
     return store.update_project(project_id, analysis.scale_tempo(detected, tempo.factor))
 
+
+
+@api.put("/projects/{project_id}/style")
+def set_style(project_id: str, style: Style) -> dict:
+    require_project(project_id)
+    return store.update_project(project_id, {"style": style.model_dump()})["style"]
 
 
 class TranscribeRequest(BaseModel):

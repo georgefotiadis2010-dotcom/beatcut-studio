@@ -1,0 +1,228 @@
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import type { Style } from '../api'
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-3 border-b border-line pb-5 last:border-0">
+      <h2 className="text-sm font-medium">{title}</h2>
+      {children}
+    </section>
+  )
+}
+
+type ChoiceProps<T> = {
+  label: string
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (value: T) => void
+}
+
+function Choice<T extends string | number>({ label, value, options, onChange }: ChoiceProps<T>) {
+  return (
+    <div role="group" aria-label={label} className="flex gap-2">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          aria-pressed={option.value === value}
+          onClick={() => onChange(option.value)}
+          className={`flex-1 rounded-md border px-2 py-2 text-sm whitespace-nowrap ${
+            option.value === value ? 'border-accent text-accent' : 'border-line hover:bg-white/5'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+type SliderProps = {
+  label: string
+  value: number
+  min: number
+  max: number
+  unit: string
+  onChange: (value: number) => void
+}
+
+function Slider({ label, value, min, max, unit, onChange }: SliderProps) {
+  const id = useId()
+  return (
+    <div>
+      <div className="flex justify-between text-sm">
+        <label htmlFor={id} className="text-zinc-400">
+          {label}
+        </label>
+        <span className="tabular-nums">
+          {value}
+          {unit}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-1 w-full accent-accent"
+      />
+    </div>
+  )
+}
+
+type ToggleProps = { label: string; hint: string; checked: boolean; onChange: (on: boolean) => void }
+
+function Toggle({ label, hint, checked, onChange }: ToggleProps) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3 text-sm">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 size-4 accent-accent"
+      />
+      <span>
+        {label}
+        <span className="block text-xs text-zinc-400">{hint}</span>
+      </span>
+    </label>
+  )
+}
+
+function AccentPicker({ value, onChange }: { value: string; onChange: (hex: string) => void }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  return (
+    <div className="flex items-center gap-3 text-sm">
+      <span className="flex-1 text-zinc-400">Accent color</span>
+      <input
+        type="color"
+        aria-label="Pick accent color"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-10 cursor-pointer rounded border border-line bg-transparent"
+      />
+      <input
+        aria-label="Accent color hex code"
+        value={text}
+        maxLength={7}
+        spellCheck={false}
+        onChange={(e) => {
+          setText(e.target.value)
+          const hex = e.target.value.trim().replace(/^#?/, '#').toLowerCase()
+          if (/^#[0-9a-f]{6}$/.test(hex)) onChange(hex)
+        }}
+        onBlur={() => setText(value)}
+        className="w-22 rounded-md border border-line bg-bg px-2 py-1.5 tabular-nums"
+      />
+    </div>
+  )
+}
+
+type Props = { style: Style; onChange: (style: Style) => void }
+
+export default function StyleTab({ style, onChange }: Props) {
+  const set = (changes: Partial<Style>) => onChange({ ...style, ...changes })
+
+  return (
+    <div className="space-y-5">
+      <Section title="Cut every">
+        <Choice
+          label="Cut every"
+          value={style.cut_density}
+          options={[
+            { value: '1', label: '1 beat' },
+            { value: '2', label: '2 beats' },
+            { value: '4', label: '4 beats' },
+            { value: 'dynamic', label: 'Energy' },
+          ]}
+          onChange={(cut_density) => set({ cut_density })}
+        />
+        {style.cut_density === 'dynamic' && (
+          <p className="text-xs text-zinc-400">Cuts faster in loud parts and slower in quiet ones.</p>
+        )}
+      </Section>
+
+      <Section title="Hook">
+        <textarea
+          aria-label="Hook text"
+          rows={2}
+          maxLength={120}
+          placeholder="Text shown for the first 3 seconds"
+          value={style.hook_text}
+          onChange={(e) => set({ hook_text: e.target.value })}
+          className="w-full resize-none rounded-md border border-line bg-bg px-3 py-2 text-sm placeholder:text-zinc-400"
+        />
+        <Slider
+          label="Size"
+          value={style.hook_size}
+          min={48}
+          max={140}
+          unit="px"
+          onChange={(hook_size) => set({ hook_size })}
+        />
+        <Choice
+          label="Hook position"
+          value={style.hook_position}
+          options={[
+            { value: 'top', label: 'Top' },
+            { value: 'upper-mid', label: 'Upper-mid' },
+            { value: 'center', label: 'Center' },
+          ]}
+          onChange={(hook_position) => set({ hook_position })}
+        />
+      </Section>
+
+      <Section title="Captions">
+        <Choice
+          label="Caption style"
+          value={style.caption_style}
+          options={[
+            { value: 'bold', label: 'Bold' },
+            { value: 'minimal', label: 'Minimal' },
+            { value: 'karaoke', label: 'Karaoke' },
+          ]}
+          onChange={(caption_style) => set({ caption_style })}
+        />
+        <AccentPicker value={style.accent} onChange={(accent) => set({ accent })} />
+        <Toggle
+          label="Keep in safe zone"
+          hint="Raises captions above the TikTok and Reels buttons."
+          checked={style.safe_zone}
+          onChange={(safe_zone) => set({ safe_zone })}
+        />
+      </Section>
+
+      <Section title="Effects">
+        <Toggle
+          label="Beat zoom"
+          hint="A small punch-in at the start of each bar."
+          checked={style.beat_zoom}
+          onChange={(beat_zoom) => set({ beat_zoom })}
+        />
+        <Slider
+          label="Darken footage"
+          value={style.dark_overlay}
+          min={0}
+          max={50}
+          unit="%"
+          onChange={(dark_overlay) => set({ dark_overlay })}
+        />
+      </Section>
+
+      <Section title="Videos to generate">
+        <Choice
+          label="Videos to generate"
+          value={style.variant_count}
+          options={[
+            { value: 1, label: '1' },
+            { value: 3, label: '3' },
+            { value: 5, label: '5' },
+          ]}
+          onChange={(variant_count) => set({ variant_count })}
+        />
+      </Section>
+    </div>
+  )
+}

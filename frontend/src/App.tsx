@@ -1,17 +1,21 @@
 import { Clapperboard, Scissors } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   getProject,
   listProjects,
+  saveStyle,
   saveTempo,
   saveTrim,
   uploadSong,
   type Project,
   type ProjectSummary,
+  type Style,
 } from './api'
 import FileDrop from './components/FileDrop'
 import FootageTab from './components/FootageTab'
 import LyricsTab from './components/LyricsTab'
+import StylePreview from './components/StylePreview'
+import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
 import { windowAt, type Trim } from './trim'
 
@@ -23,6 +27,9 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [trim, setTrim] = useState<Trim | null>(null)
+  const [style, setStyle] = useState<Style | null>(null)
+  const unsaved = useRef<{ id: string; style: Style } | null>(null)
+  const saving = useRef(false)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -33,9 +40,24 @@ export default function App() {
     saveTrim(id, next).then(() => setError(null), fail)
   }
 
+  // Typing and sliders change quickly, so send one save at a time, always the latest.
+  async function changeStyle(id: string, next: Style) {
+    setStyle(next)
+    unsaved.current = { id, style: next }
+    if (saving.current) return
+    saving.current = true
+    while (unsaved.current) {
+      const save = unsaved.current
+      unsaved.current = null
+      await saveStyle(save.id, save.style).then(() => setError(null), fail)
+    }
+    saving.current = false
+  }
+
   function open(next: Project) {
     localStorage.setItem(LAST_PROJECT, next.id)
     setProject(next)
+    setStyle(next.style)
     if (next.trim_start !== null && next.trim_end !== null) {
       setTrim({ start: next.trim_start, end: next.trim_end })
     } else {
@@ -164,18 +186,24 @@ export default function App() {
             <div role="tabpanel" hidden={tab !== 'Footage'}>
               <FootageTab active={tab === 'Footage'} />
             </div>
-            {tab === 'Style & Hook' && (
-              <p role="tabpanel" className="py-12 text-center text-sm text-zinc-400">
-                {tab} isn't built yet.
-              </p>
-            )}
+            <div role="tabpanel" hidden={tab !== 'Style & Hook'}>
+              {project && style ? (
+                <StyleTab style={style} onChange={(next) => changeStyle(project.id, next)} />
+              ) : (
+                <p className="py-12 text-center text-sm text-zinc-400">Add a song in the Audio tab first.</p>
+              )}
+            </div>
           </div>
         </aside>
 
         <main className="flex min-w-0 flex-1 items-center justify-center p-6">
-          <div className="flex aspect-[9/16] h-full max-h-[720px] items-center justify-center rounded-xl border border-line bg-black px-6 text-center text-sm text-zinc-400">
-            Your video preview will appear here
-          </div>
+          {project && style && tab === 'Style & Hook' ? (
+            <StylePreview style={style} bpm={project.bpm} />
+          ) : (
+            <div className="flex aspect-[9/16] h-full max-h-[720px] items-center justify-center rounded-xl border border-line bg-black px-6 text-center text-sm text-zinc-400">
+              Your video preview will appear here
+            </div>
+          )}
         </main>
       </div>
     </div>

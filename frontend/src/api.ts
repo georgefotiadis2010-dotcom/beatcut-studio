@@ -10,6 +10,19 @@ export type Lyrics = {
   edited: boolean
 }
 
+export type Style = {
+  cut_density: '1' | '2' | '4' | 'dynamic'
+  hook_text: string
+  hook_size: number
+  hook_position: 'top' | 'upper-mid' | 'center'
+  caption_style: 'bold' | 'minimal' | 'karaoke'
+  accent: string
+  safe_zone: boolean
+  beat_zoom: boolean
+  dark_overlay: number
+  variant_count: 1 | 3 | 5
+}
+
 export type WhisperModel = 'base' | 'small'
 
 export type Project = {
@@ -25,6 +38,7 @@ export type Project = {
   trim_start: number | null
   trim_end: number | null
   lyrics?: Lyrics
+  style: Style
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
@@ -48,6 +62,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 function send<T>(method: 'PUT' | 'POST', path: string, body: unknown): Promise<T> {
   return request(path, {
     method,
+    keepalive: true, // lets a save finish if the page is closed or reloaded
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
@@ -61,6 +76,8 @@ export const saveTrim = (id: string, trim: { start: number; end: number }) =>
 export const saveTempo = (id: string, factor: number) =>
   send<Project>('PUT', `/projects/${id}/tempo`, { factor })
 
+export const saveStyle = (id: string, style: Style) =>
+  send<Style>('PUT', `/projects/${id}/style`, style)
 export const transcribe = (id: string, model: WhisperModel) =>
   send<Word[]>('POST', '/lyrics/transcribe', { project_id: id, model })
 export const saveLyrics = (id: string, { words, trim_start, trim_end }: Lyrics) =>

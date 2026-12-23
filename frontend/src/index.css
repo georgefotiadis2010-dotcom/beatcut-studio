@@ -8,6 +8,16 @@
   --color-accent: #ff7a59;
 }
 
+@keyframes beat-zoom {
+  from {
+    transform: scale(1.04);
+  }
+  25%,
+  to {
+    transform: scale(1);
+  }
+}
+
 body {
   @apply bg-bg text-ink antialiased;
 }
