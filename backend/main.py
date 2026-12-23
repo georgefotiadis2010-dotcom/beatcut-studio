@@ -10,12 +10,14 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import analysis
 import clips
 import config
 import lyrics
+import renders
 import store
 from style import Style
 
@@ -27,6 +29,9 @@ config.prefer_full_ffmpeg()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     config.ensure_workspace()
+    # Left behind if the app was closed while making a video.
+    for partial in config.RENDERS_DIR.glob("*.partial.mp4"):
+        partial.unlink()
     yield
 
 
@@ -283,4 +288,36 @@ def delete_clip(clip_id: str) -> dict:
     return {"deleted": clip_id}
 
 
+
+class ClipChoice(BaseModel):
+    excluded: list[str]
+
+
+@api.put("/projects/{project_id}/clips")
+def set_excluded_clips(project_id: str, choice: ClipChoice) -> dict:
+    """Stores what's left out, so clips added later are included by default."""
+    require_project(project_id)
+    store.update_project(project_id, {"excluded_clips": choice.excluded})
+    return {"excluded": choice.excluded}
+
+
+class RenderRequest(BaseModel):
+    project_id: str
+
+
+@api.post("/render")
+def start_render(request: RenderRequest) -> dict:
+    try:
+        return renders.start(require_project(request.project_id))
+    except renders.RenderRefused as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@api.get("/render/{project_id}")
+def render_status(project_id: str) -> dict:
+    return renders.status(require_project(project_id))
+
+
 app.include_router(api)
+# The folder is created at startup, after this line runs.
+app.mount("/renders", StaticFiles(directory=config.RENDERS_DIR, check_dir=False))

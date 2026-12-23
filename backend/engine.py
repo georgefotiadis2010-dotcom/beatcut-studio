@@ -5,7 +5,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ WIDTH, HEIGHT, FPS = 1080, 1920, 30
 SIDE_MARGIN = 120  # clears the TikTok and Reels button column
 HOOK_SEC = 3.0
 MIN_CUT_SEC = 0.2
+CUTTING_SHARE = 0.4  # roughly how much of a render is spent cutting clips
 
 # ASS sizes a font by its full line height, CSS by its em. This is Avenir Next's ratio.
 ASS_FONT_SCALE = 1.366
@@ -258,13 +260,20 @@ def pick_slices(
     return slices
 
 
-def _run(command: list, cwd: Path) -> None:
-    result = subprocess.run(
-        ["ffmpeg", "-v", "error", "-nostdin", "-y", *map(str, command)],
-        cwd=cwd, capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        raise RenderError(result.stderr.strip()[-600:] or "FFmpeg failed.")
+def _run(command: list, cwd: Path, on_frame: Callable[[int], None] | None = None) -> None:
+    with tempfile.TemporaryFile("w+") as errors:
+        process = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-nostdin", "-y", "-progress", "pipe:1",
+             *map(str, command)],
+            cwd=cwd, stdout=subprocess.PIPE, stderr=errors, text=True,
+        )
+        with process:
+            for line in process.stdout:
+                if on_frame and line.startswith("frame="):
+                    on_frame(int(line.removeprefix("frame=")))
+        if process.returncode != 0:
+            errors.seek(0)
+            raise RenderError(errors.read().strip()[-600:] or "FFmpeg failed.")
 
 
 def _zoom_filter(downbeats: list[float], trim_start: float, trim_end: float) -> str | None:
@@ -288,8 +297,9 @@ def render_variant(
     ass_path: Path,
     options: dict,
     out_mp4: Path,
+    on_progress: Callable[[float], None] = lambda share: None,
 ) -> None:
-    """Render one video.
+    """Render one video, reporting progress from 0 to 1.
 
     Options: `seed` (which edit to make), `beat_zoom`, `downbeats` (song times
     for the zoom) and `dark_overlay` (percent).
@@ -334,7 +344,14 @@ def render_variant(
             )
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(cut, range(len(frames))))
+            jobs = [pool.submit(cut, i) for i in range(len(frames))]
+            try:
+                for done, job in enumerate(as_completed(jobs), 1):
+                    job.result()
+                    on_progress(CUTTING_SHARE * done / len(jobs))
+            except BaseException:
+                pool.shutdown(cancel_futures=True)  # don't cut the rest after a failure
+                raise
 
         (work / "list.txt").write_text(
             "".join(f"file '{i:04}.mp4'\n" for i in range(len(frames)))
@@ -371,6 +388,7 @@ def render_variant(
                  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
                  "-movflags", "+faststart", partial],
                 work,
+                lambda n: on_progress(CUTTING_SHARE + (1 - CUTTING_SHARE) * min(1, n / sum(frames))),
             )
             partial.replace(out_mp4)
         finally:

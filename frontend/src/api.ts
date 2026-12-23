@@ -39,6 +39,7 @@ export type Project = {
   trim_end: number | null
   lyrics?: Lyrics
   style: Style
+  excluded_clips?: string[]
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
@@ -114,3 +115,20 @@ export function uploadClips(files: File[], packTag: string) {
     body,
   })
 }
+
+export const saveExcludedClips = (id: string, excluded: string[]) =>
+  send<{ excluded: string[] }>('PUT', `/projects/${id}/clips`, { excluded })
+
+export type RenderStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  current: number
+  total: number
+  /** Progress of the current video, from 0 to 1. */
+  progress: number
+  error: string | null
+  note: string | null
+  videos: { number: number; url: string; size: number; made_at: string }[]
+}
+
+export const getRender = (id: string) => request<RenderStatus>(`/render/${id}`)
+export const startRender = (id: string) => send<RenderStatus>('POST', '/render', { project_id: id })

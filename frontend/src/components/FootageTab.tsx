@@ -1,10 +1,17 @@
-import { Trash2 } from 'lucide-react'
+import { Check, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteClip, listClips, thumbUrl, uploadClips, type Clip } from '../api'
 import { formatTime } from '../trim'
 import FileDrop from './FileDrop'
 
-export default function FootageTab({ active }: { active: boolean }) {
+type Props = {
+  active: boolean
+  /** Clips left out of this song's videos, or null when no song is open. */
+  excluded: string[] | null
+  onExcluded: (ids: string[]) => void
+}
+
+export default function FootageTab({ active, excluded, onExcluded }: Props) {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [filter, setFilter] = useState<string | null>(null)
   const [tag, setTag] = useState('my-footage')
@@ -30,6 +37,15 @@ export default function FootageTab({ active }: { active: boolean }) {
   // The filtered pack disappears when its last clip is deleted.
   const activeFilter = filter && tags.includes(filter) ? filter : null
   const shown = (clips ?? []).filter((c) => !activeFilter || c.pack_tag === activeFilter)
+
+  const left = new Set(excluded ?? [])
+  const usedCount = (clips ?? []).filter((c) => !left.has(c.id)).length
+
+  function setUsed(targets: Clip[], used: boolean) {
+    const next = new Set(left)
+    targets.forEach((c) => (used ? next.delete(c.id) : next.add(c.id)))
+    onExcluded([...next])
+  }
 
   async function upload(files: File[]) {
     const failed: string[] = []
@@ -116,12 +132,48 @@ export default function FootageTab({ active }: { active: boolean }) {
         </div>
       )}
 
+      {excluded && shown.length > 0 && (
+        <div className="flex items-center gap-3 text-xs text-zinc-400">
+          <span className="flex-1">
+            Using {usedCount} of {clips!.length} clips. Click a clip to include or skip it.
+          </span>
+          <button className="underline hover:text-ink" onClick={() => setUsed(shown, true)}>
+            All
+          </button>
+          <button className="underline hover:text-ink" onClick={() => setUsed(shown, false)}>
+            None
+          </button>
+        </div>
+      )}
+
       <ul className="grid grid-cols-3 gap-2">
         {shown.map((clip) => (
           <li key={clip.id} className="group min-w-0">
             <div className="relative aspect-[9/16] overflow-hidden rounded-md bg-black">
-              <img src={thumbUrl(clip.id)} alt="" loading="lazy" className="size-full object-cover" />
-              <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-xs tabular-nums">
+              <img
+                src={thumbUrl(clip.id)}
+                alt=""
+                loading="lazy"
+                className={`size-full object-cover ${left.has(clip.id) ? 'opacity-30' : ''}`}
+              />
+              {excluded && (
+                <button
+                  role="checkbox"
+                  aria-checked={!left.has(clip.id)}
+                  aria-label={`Use ${clip.name}`}
+                  onClick={() => setUsed([clip], left.has(clip.id))}
+                  className="absolute inset-0 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                >
+                  <span
+                    className={`absolute top-1 left-1 flex size-5 items-center justify-center rounded-full border ${
+                      left.has(clip.id) ? 'border-white/70 bg-black/50' : 'border-accent bg-accent text-bg'
+                    }`}
+                  >
+                    {!left.has(clip.id) && <Check size={13} strokeWidth={3} aria-hidden />}
+                  </span>
+                </button>
+              )}
+              <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/70 px-1 text-xs tabular-nums">
                 {formatTime(clip.duration)}
               </span>
               <button

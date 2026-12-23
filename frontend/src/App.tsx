@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   getProject,
   listProjects,
+  saveExcludedClips,
   saveStyle,
   saveTempo,
   saveTrim,
@@ -17,7 +18,9 @@ import LyricsTab from './components/LyricsTab'
 import StylePreview from './components/StylePreview'
 import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
+import VideoStage from './components/VideoStage'
 import { windowAt, type Trim } from './trim'
+import { useRender } from './useRender'
 
 const TABS = ['Audio', 'Lyrics', 'Footage', 'Style & Hook'] as const
 const LAST_PROJECT = 'beatcut.project'
@@ -30,6 +33,10 @@ export default function App() {
   const [style, setStyle] = useState<Style | null>(null)
   const unsaved = useRef<{ id: string; style: Style } | null>(null)
   const saving = useRef(false)
+  const [excluded, setExcluded] = useState<string[]>([])
+  // The Style tab shows its preview until videos are generated from it.
+  const [previewing, setPreviewing] = useState(true)
+  const render = useRender(project?.id ?? null)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -54,10 +61,23 @@ export default function App() {
     saving.current = false
   }
 
+  function changeExcluded(id: string, ids: string[]) {
+    setExcluded(ids)
+    saveExcludedClips(id, ids).then(() => setError(null), fail)
+  }
+
+  async function generate() {
+    setPreviewing(false)
+    // Let a style change that's still saving finish, so the videos include it.
+    while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
+    await render.generate()
+  }
+
   function open(next: Project) {
     localStorage.setItem(LAST_PROJECT, next.id)
     setProject(next)
     setStyle(next.style)
+    setExcluded(next.excluded_clips ?? [])
     if (next.trim_start !== null && next.trim_end !== null) {
       setTrim({ start: next.trim_start, end: next.trim_end })
     } else {
@@ -124,12 +144,16 @@ export default function App() {
           </select>
         )}
         <button
-          disabled
-          title="Rendering isn't built yet"
-          className="ml-auto flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium whitespace-nowrap text-bg disabled:cursor-not-allowed disabled:opacity-40"
+          disabled={!project || render.running}
+          onClick={generate}
+          className="ml-auto flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium whitespace-nowrap text-bg hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Clapperboard size={16} aria-hidden />
-          Export / Batch Generate
+          {render.running
+            ? 'Generating…'
+            : style && style.variant_count > 1
+              ? `Generate ${style.variant_count} videos`
+              : 'Generate video'}
         </button>
       </header>
 
@@ -141,7 +165,10 @@ export default function App() {
                 key={name}
                 role="tab"
                 aria-selected={tab === name}
-                onClick={() => setTab(name)}
+                onClick={() => {
+                  setTab(name)
+                  setPreviewing(true)
+                }}
                 className={`flex-1 border-b-2 px-2 py-3 whitespace-nowrap ${
                   tab === name ? 'border-accent' : 'border-transparent text-zinc-400 hover:text-ink'
                 }`}
@@ -184,7 +211,11 @@ export default function App() {
               )}
             </div>
             <div role="tabpanel" hidden={tab !== 'Footage'}>
-              <FootageTab active={tab === 'Footage'} />
+              <FootageTab
+                active={tab === 'Footage'}
+                excluded={project && excluded}
+                onExcluded={(ids) => project && changeExcluded(project.id, ids)}
+              />
             </div>
             <div role="tabpanel" hidden={tab !== 'Style & Hook'}>
               {project && style ? (
@@ -197,11 +228,23 @@ export default function App() {
         </aside>
 
         <main className="flex min-w-0 flex-1 items-center justify-center p-6">
-          {project && style && tab === 'Style & Hook' ? (
-            <StylePreview style={style} bpm={project.bpm} />
+          {project && style ? (
+            tab === 'Style & Hook' && previewing ? (
+              <StylePreview style={style} bpm={project.bpm} />
+            ) : (
+              <VideoStage
+                key={project.id}
+                status={render.status}
+                running={render.running}
+                error={render.error}
+                count={style.variant_count}
+                projectName={project.name}
+                onGenerate={generate}
+              />
+            )
           ) : (
             <div className="flex aspect-[9/16] h-full max-h-[720px] items-center justify-center rounded-xl border border-line bg-black px-6 text-center text-sm text-zinc-400">
-              Your video preview will appear here
+              Add a song to get started
             </div>
           )}
         </main>
