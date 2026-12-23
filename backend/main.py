@@ -370,12 +370,13 @@ def set_excluded_clips(project_id: str, choice: ClipChoice) -> dict:
 
 class RenderRequest(BaseModel):
     project_id: str
+    draft: bool = False
 
 
 @api.post("/render")
 def start_render(request: RenderRequest) -> dict:
     try:
-        return renders.start(require_project(request.project_id))
+        return renders.start(require_project(request.project_id), request.draft)
     except renders.RenderRefused as error:
         raise HTTPException(409, str(error)) from error
 
@@ -383,6 +384,43 @@ def start_render(request: RenderRequest) -> dict:
 @api.get("/render/{project_id}")
 def render_status(project_id: str) -> dict:
     return renders.status(require_project(project_id))
+
+
+class ExportRequest(BaseModel):
+    numbers: list[int] | None = None  # every preview if left out
+
+
+@api.post("/render/{project_id}/export")
+def export_previews(project_id: str, request: ExportRequest) -> dict:
+    try:
+        return renders.export(require_project(project_id), request.numbers)
+    except renders.RenderRefused as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@api.get("/render/{project_id}/{number}/shots")
+def list_shots(project_id: str, number: int) -> list[dict]:
+    recipe = renders.recipe_for(require_project(project_id)["id"], number)
+    if recipe is None:
+        raise HTTPException(404, "This video's shots weren't saved.")
+    at, shots = 0.0, []
+    for shot, length in zip(recipe["shots"], recipe["plan"]):
+        shots.append({"clip": shot["clip"], "at": round(at, 3), "length": round(length, 3)})
+        at += length
+    return shots
+
+
+class SwapRequest(BaseModel):
+    shot: int
+    clip_id: str
+
+
+@api.post("/render/{project_id}/{number}/swap")
+def swap_shot(project_id: str, number: int, request: SwapRequest) -> dict:
+    try:
+        return renders.swap(require_project(project_id), number, request.shot, request.clip_id)
+    except renders.RenderRefused as error:
+        raise HTTPException(409, str(error)) from error
 
 
 @api.post("/render/{project_id}/cancel")

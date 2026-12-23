@@ -339,7 +339,9 @@ def _run(
             raise RenderError(errors.read().strip()[-600:] or "FFmpeg failed.")
 
 
-def _zoom_filter(downbeats: list[float], trim_start: float, trim_end: float) -> str | None:
+def _zoom_filter(
+    downbeats: list[float], trim_start: float, trim_end: float, size: tuple[int, int]
+) -> str | None:
     """Punch in to 1.04x on each downbeat, easing back over 9 frames."""
     frames = [round((t - trim_start) * FPS) for t in downbeats if trim_start - 0.01 <= t < trim_end]
     if not frames:
@@ -347,7 +349,7 @@ def _zoom_filter(downbeats: list[float], trim_start: float, trim_end: float) -> 
     pulses = "+".join(f"between(on,{max(f, 0)},{f + 9})*(1-(on-{f})/9)" for f in frames)
     return (
         f"zoompan=z='1+0.04*({pulses})':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
-        f":d=1:s={WIDTH}x{HEIGHT}:fps={FPS}"
+        f":d=1:s={size[0]}x{size[1]}:fps={FPS}"
     )
 
 
@@ -388,14 +390,18 @@ def render_variant(
 
     Options: `seed` (which edit to make), `beat_zoom`, `downbeats` (song times
     for the zoom), `dark_overlay` (percent), `bars`, `grain` (percent),
-    `vignette`, and `ending` (card image and when it starts).
+    `vignette`, and `ending` (card image and when it starts). `slices` gives the
+    clip and start for each segment instead of picking them from the seed, and
+    `draft` makes a small, quick version.
     """
     if not clip_paths:
         raise RenderError("Add some footage first.")
+    draft = options.get("draft", False)
+    width, height = (WIDTH // 2, HEIGHT // 2) if draft else (WIDTH, HEIGHT)
     frames = to_frames(beat_plan)
     lengths = [n / FPS for n in frames]
     sources = [(Path(path), clips.probe(Path(path))) for path in clip_paths]
-    slices = pick_slices(
+    slices = options.get("slices") or pick_slices(
         [info["duration"] for _, info in sources], lengths, random.Random(options.get("seed"))
     )
 
@@ -407,8 +413,8 @@ def render_variant(
             path, info = sources[clip]
             filters = [
                 f"fps={FPS}",
-                f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos",
-                f"crop={WIDTH}:{HEIGHT}",
+                f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
+                f"crop={width}:{height}",
                 "setsar=1",
             ]
             if info["hdr"]:
@@ -448,7 +454,7 @@ def render_variant(
 
         filters = []
         if options.get("beat_zoom"):
-            filters.append(_zoom_filter(options.get("downbeats", []), trim_start, trim_end))
+            filters.append(_zoom_filter(options.get("downbeats", []), trim_start, trim_end, (width, height)))
         if options.get("dark_overlay"):
             filters.append(f"drawbox=color=black@{options['dark_overlay'] / 100}:t=fill")
         if options.get("vignette"):
@@ -456,14 +462,14 @@ def render_variant(
         if options.get("grain"):
             filters.append(f"noise=c0s={round(options['grain'] * 0.3)}:c0f=t+u")
         if options.get("bars"):
-            height = round(HEIGHT * BAR_SHARE)
-            filters += [f"drawbox=y={y}:h={height}:color=black:t=fill" for y in (0, HEIGHT - height)]
+            bar = round(height * BAR_SHARE)
+            filters += [f"drawbox=y={y}:h={bar}:color=black:t=fill" for y in (0, height - bar)]
         look = ",".join(["[0:v]null", *(f for f in filters if f)])
         card = []
         if options.get("ending"):
             image, starts = options["ending"]
             card = ["-loop", "1", "-framerate", FPS, "-i", Path(image).resolve()]
-            look += f"[film];[film][2:v]overlay=enable='gte(n,{round(starts * FPS)})'"
+            look += f"[film];[2:v]scale={width}:{height}[card];[film][card]overlay=enable='gte(n,{round(starts * FPS)})'"
         filters = [
             look,
             "ass=captions.ass",
@@ -484,8 +490,10 @@ def render_variant(
                  "-map_metadata", "-1", "-map_chapters", "-1",
                  "-filter_complex", ",".join(filters) + "[out]",
                  "-frames:v", sum(frames), "-t", f"{sum(lengths):.3f}",
-                 "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-                 "-maxrate", "16M", "-bufsize", "32M", "-profile:v", "high",
+                 "-c:v", "libx264", *(
+                     ["-preset", "veryfast", "-crf", "27"] if draft else
+                     ["-preset", "medium", "-crf", "19", "-maxrate", "16M", "-bufsize", "32M"]
+                 ), "-profile:v", "high",
                  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
                  "-movflags", "+faststart", partial],
                 work,

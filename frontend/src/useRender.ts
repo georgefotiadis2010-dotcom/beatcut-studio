@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { cancelRender, getRender, startRender, type RenderStatus } from './api'
+import { cancelRender, getRender, type RenderStatus } from './api'
 
 const POLL_MS = 700
 
@@ -42,11 +42,12 @@ export function useRender(projectId: string | null) {
     }
   }, [running, projectId])
 
-  const generate = useCallback(async () => {
+  /** Start making videos with one of the render calls from the API. */
+  const run = useCallback(async (request: (id: string) => Promise<RenderStatus>) => {
     if (!projectId) return
     setError(null)
     try {
-      setStatus(await startRender(projectId))
+      setStatus(await request(projectId))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -56,5 +57,5 @@ export function useRender(projectId: string | null) {
     if (projectId) cancelRender(projectId).catch((e: Error) => setError(e.message))
   }, [projectId])
 
-  return { status, running, cancel, error: error ?? status?.error ?? null, generate }
+  return { status, running, cancel, error: error ?? status?.error ?? null, run }
 }

@@ -1,6 +1,7 @@
 import { Clapperboard, Scissors } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
+  exportPreviews,
   getProject,
   listProjects,
   revealRender,
@@ -8,6 +9,8 @@ import {
   saveStyle,
   saveTempo,
   saveTrim,
+  startRender,
+  swapShot,
   coverUrl,
   uploadCover,
   uploadSong,
@@ -73,11 +76,11 @@ export default function App() {
     saveExcludedClips(id, ids).then(() => setError(null), fail)
   }
 
-  async function generate() {
+  async function generate(draft: boolean) {
     setPreviewing(false)
     // Let a style change that's still saving finish, so the videos include it.
     while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
-    await render.generate()
+    await render.run((id) => startRender(id, draft))
   }
 
   function open(next: Project) {
@@ -154,8 +157,16 @@ export default function App() {
         )}
         <button
           disabled={!project || render.running}
-          onClick={generate}
-          className="ml-auto flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium whitespace-nowrap text-bg hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+          onClick={() => generate(true)}
+          title="Small, fast versions to check before exporting"
+          className="ml-auto rounded-md border border-line px-4 py-2 text-sm whitespace-nowrap hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Quick preview
+        </button>
+        <button
+          disabled={!project || render.running}
+          onClick={() => generate(false)}
+          className="flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium whitespace-nowrap text-bg hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Clapperboard size={16} aria-hidden />
           {render.running
@@ -256,7 +267,11 @@ export default function App() {
                 error={render.error}
                 count={style.variant_count}
                 projectName={project.name}
-                onGenerate={generate}
+                projectId={project.id}
+                onGenerate={() => generate(false)}
+                onPreview={() => generate(true)}
+                onExport={(numbers) => render.run((id) => exportPreviews(id, numbers))}
+                onSwap={(number, shot, clip) => render.run((id) => swapShot(id, number, shot, clip))}
                 onCancel={render.cancel}
                 onReveal={(number) => revealRender(project.id, number).catch(fail)}
               />

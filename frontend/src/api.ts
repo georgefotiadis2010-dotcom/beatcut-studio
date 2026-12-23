@@ -162,11 +162,32 @@ export type RenderStatus = {
   progress: number
   error: string | null
   note: string | null
-  videos: { number: number; url: string; thumb: string; size: number; made_at: string }[]
+  videos: Video[]
 }
+
+export type Video = {
+  number: number
+  url: string
+  thumb: string
+  size: number
+  made_at: string
+  /** A small, quick preview that hasn't been exported yet. */
+  draft: boolean
+  swappable: boolean
+}
+
+/** One clip's turn on screen, in seconds from the start of the video. */
+export type Shot = { clip: string; at: number; length: number }
+
+export const listShots = (id: string, number: number) => request<Shot[]>(`/render/${id}/${number}/shots`)
+export const swapShot = (id: string, number: number, shot: number, clip_id: string) =>
+  send<RenderStatus>('POST', `/render/${id}/${number}/swap`, { shot, clip_id })
+export const exportPreviews = (id: string, numbers: number[] | null) =>
+  send<RenderStatus>('POST', `/render/${id}/export`, { numbers })
 
 export const getRender = (id: string) => request<RenderStatus>(`/render/${id}`)
 export const cancelRender = (id: string) => send<RenderStatus>('POST', `/render/${id}/cancel`, {})
 export const revealRender = (id: string, number: number) =>
   send<{ shown: string }>('POST', `/render/${id}/${number}/reveal`, {})
-export const startRender = (id: string) => send<RenderStatus>('POST', '/render', { project_id: id })
+export const startRender = (id: string, draft: boolean) =>
+  send<RenderStatus>('POST', '/render', { project_id: id, draft })

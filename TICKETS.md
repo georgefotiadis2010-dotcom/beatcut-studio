@@ -21,12 +21,12 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 - [x] **17. Choose by pack.** Turn a whole pack on or off for a song.
 - [x] **18. Color filter.** Sort clips by main color and pick a matching set.
 - [x] **19. Boards.** Save clips from any pack to a named board and build from it.
-- [ ] **20. Swap a clip.** Replace one shot in a finished version and remake only that version.
+- [x] **20. Swap a clip.** Replace one shot in a finished version and remake only that version.
 
 ## Faster start
 - [ ] **21. Templates.** Save a full look and reuse it on any song.
 - [ ] **22. Genre starters.** Our own starting looks for hip-hop, R&B, pop, rock, house, techno and indie.
-- [ ] **23. Quick previews.** Small, fast drafts of each version before the full export.
+- [x] **23. Quick previews.** Small, fast drafts of each version before the full export.
 - [ ] **24. Whole-song lyrics.** Transcribe once, then pick any section without redoing it.
 
 ## Housekeeping

@@ -1,6 +1,7 @@
-import { Clapperboard, Download, FolderOpen } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ArrowLeftRight, Clapperboard, Download, FolderOpen } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import type { RenderStatus } from '../api'
+import ShotSwapper from './ShotSwapper'
 
 /** Areas the TikTok and Reels interface covers, as a share of the frame. */
 function SafeZones() {
@@ -20,29 +21,45 @@ type Props = {
   error: string | null
   count: number
   projectName: string
+  projectId: string
   onGenerate: () => void
+  onPreview: () => void
+  /** Export these previews, or all of them. */
+  onExport: (numbers: number[] | null) => void
+  onSwap: (number: number, shot: number, clip: string) => void
   onCancel: () => void
   onReveal: (number: number) => void
 }
 
-export default function VideoStage({ status, running, error, count, projectName, onGenerate, onCancel, onReveal }: Props) {
+export default function VideoStage({ status, running, error, count, projectName, ...props }: Props) {
   const [selected, setSelected] = useState(1)
+  const { projectId, onGenerate, onPreview, onExport, onSwap, onCancel, onReveal } = props
+  const [swapping, setSwapping] = useState(false)
+  const player = useRef<HTMLVideoElement>(null)
+  const batch = useRef(false)
   const [showZones, setShowZones] = useState(false)
   const videos = status?.videos ?? []
+  const drafts = videos.filter((v) => v.draft).length
   const video = videos.find((v) => v.number === selected) ?? videos[0]
   const percent = status ? Math.round(((status.current - 1 + status.progress) / status.total) * 100) : 0
 
   // Show the first video of a new batch as soon as it's ready.
   useEffect(() => {
-    if (running) setSelected(1)
+    // Swapping and exporting one video keep it on screen.
+    if (running && batch.current) setSelected(1)
+    if (!running) batch.current = true
   }, [running])
 
   return (
-    <div className="flex h-full w-full flex-col items-center gap-3">
+    <div className="flex h-full w-full gap-6">
+    <div className="flex h-full min-w-0 flex-1 flex-col items-center gap-3">
       <div className="relative aspect-[9/16] min-h-0 max-h-[720px] flex-1 overflow-hidden rounded-xl border border-line bg-black">
         {video ? (
           <>
-            <video key={video.url} src={video.url} controls loop playsInline className="size-full" />
+            <video ref={player} key={video.url} src={video.url} controls loop playsInline className="size-full" />
+            {video.draft && (
+              <span className="pointer-events-none absolute top-3 left-3 rounded bg-black/70 px-2 py-0.5 text-xs">Preview</span>
+            )}
             {showZones && <SafeZones />}
           </>
         ) : (
@@ -58,6 +75,9 @@ export default function VideoStage({ status, running, error, count, projectName,
                 >
                   <Clapperboard size={16} aria-hidden />
                   Generate {count === 1 ? 'video' : `${count} videos`}
+                </button>
+                <button onClick={onPreview} className="text-zinc-400 underline hover:text-ink">
+                  See quick previews first
                 </button>
               </>
             )}
@@ -109,6 +129,29 @@ export default function VideoStage({ status, running, error, count, projectName,
           ))}
           </div>
           <div className="shrink-0 space-y-2">
+            {video.draft ? (
+              <div className="flex gap-2">
+                <button
+                  disabled={running}
+                  onClick={() => {
+                    batch.current = false
+                    onExport([video.number])
+                  }}
+                  className="rounded-md bg-ink px-4 py-2 text-sm font-medium text-bg hover:bg-white disabled:opacity-40"
+                >
+                  Export v{video.number}
+                </button>
+                {drafts > 1 && (
+                  <button
+                    disabled={running}
+                    onClick={() => onExport(null)}
+                    className="rounded-md border border-line px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-40"
+                  >
+                    Export all {drafts}
+                  </button>
+                )}
+              </div>
+            ) : (
             <a
               href={video.url}
               download={`${projectName} v${video.number}.mp4`}
@@ -117,6 +160,17 @@ export default function VideoStage({ status, running, error, count, projectName,
               <Download size={16} aria-hidden />
               Download v{video.number} ({Math.round(video.size / 1e6)} MB)
             </a>
+            )}
+            {video.swappable && (
+              <button
+                aria-expanded={swapping}
+                onClick={() => setSwapping(!swapping)}
+                className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink"
+              >
+                <ArrowLeftRight size={16} aria-hidden />
+                Swap a clip
+              </button>
+            )}
             <button
               onClick={() => onReveal(video.number)}
               className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink"
@@ -136,6 +190,25 @@ export default function VideoStage({ status, running, error, count, projectName,
           </div>
         </div>
       )}
+    </div>
+    {swapping && video?.swappable && (
+      <ShotSwapper
+        key={video.url}
+        projectId={projectId}
+        video={video}
+        disabled={running}
+        onSeek={(at) => {
+          if (!player.current) return
+          player.current.pause()
+          player.current.currentTime = at + 0.05
+        }}
+        onSwap={(shot, clip) => {
+          batch.current = false
+          onSwap(video.number, shot, clip)
+        }}
+        onClose={() => setSwapping(false)}
+      />
+    )}
     </div>
   )
 }
