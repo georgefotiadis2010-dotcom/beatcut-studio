@@ -18,6 +18,7 @@ COVERS_DIR = WORKSPACE_DIR / "covers"
 PROJECTS_FILE = WORKSPACE_DIR / "projects.json"
 CLIPS_FILE = WORKSPACE_DIR / "clips.json"
 BOARDS_FILE = WORKSPACE_DIR / "boards.json"
+TEMPLATES_FILE = WORKSPACE_DIR / "templates.json"
 
 # Homebrew's regular ffmpeg lacks libass, which caption burn-in needs.
 # ffmpeg-full has it but is keg-only, so put it ahead of the regular build.
@@ -34,6 +35,6 @@ def prefer_full_ffmpeg() -> None:
 def ensure_workspace() -> None:
     for directory in (AUDIO_DIR, THUMBS_DIR, PACKS_DIR, RENDERS_DIR, COVERS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
-    for file in (PROJECTS_FILE, CLIPS_FILE, BOARDS_FILE):
+    for file in (PROJECTS_FILE, CLIPS_FILE, BOARDS_FILE, TEMPLATES_FILE):
         if not file.exists():
             file.write_text("{}\n")

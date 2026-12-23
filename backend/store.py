@@ -65,6 +65,10 @@ def update_project(project_id: str, changes: dict) -> dict:
         return projects[project_id]
 
 
+def delete_project(project_id: str) -> None:
+    _delete(config.PROJECTS_FILE, project_id)
+
+
 def list_clips() -> list[dict]:
     return _list(config.CLIPS_FILE)
 
@@ -91,3 +95,15 @@ def save_board(board: dict) -> None:
 
 def delete_board(board_id: str) -> None:
     _delete(config.BOARDS_FILE, board_id)
+
+
+def list_templates() -> list[dict]:
+    return _list(config.TEMPLATES_FILE)
+
+
+def save_template(template: dict) -> None:
+    _save(config.TEMPLATES_FILE, template)
+
+
+def delete_template(template_id: str) -> None:
+    _delete(config.TEMPLATES_FILE, template_id)

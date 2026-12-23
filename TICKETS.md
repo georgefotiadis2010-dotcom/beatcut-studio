@@ -24,14 +24,14 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 - [x] **20. Swap a clip.** Replace one shot in a finished version and remake only that version.
 
 ## Faster start
-- [ ] **21. Templates.** Save a full look and reuse it on any song.
-- [ ] **22. Genre starters.** Our own starting looks for hip-hop, R&B, pop, rock, house, techno and indie.
+- [x] **21. Templates.** Save a full look and reuse it on any song.
+- [x] **22. Genre starters.** Our own starting looks for hip-hop, R&B, pop, rock, house, techno and indie.
 - [x] **23. Quick previews.** Small, fast drafts of each version before the full export.
-- [ ] **24. Whole-song lyrics.** Transcribe once, then pick any section without redoing it.
+- [x] **24. Whole-song lyrics.** Transcribe once, then pick any section without redoing it.
 
 ## Housekeeping
-- [ ] **25. Rename and delete projects.**
-- [ ] **26. Fix word timing by hand.**
+- [x] **25. Rename and delete projects.**
+- [x] **26. Fix word timing by hand.**
 - [ ] **27. Use it from a phone.** Same Wi-Fi only, with a phone-sized layout.
 
 ## Needs a decision

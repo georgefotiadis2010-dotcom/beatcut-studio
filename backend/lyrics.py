@@ -71,6 +71,17 @@ def tighten_after_pauses(words: list[dict]) -> list[dict]:
     ]
 
 
+def replace_section(old: dict, words: list[dict], start: float, end: float) -> dict:
+    """Put a section's new words into lyrics that cover more of the song."""
+    base = old["trim_start"]
+    kept = [w for w in old["words"] if not start <= base + (w["start"] + w["end"]) / 2 < end]
+    moved = [
+        {**w, "start": round(w["start"] + start - base, 3), "end": round(w["end"] + start - base, 3)}
+        for w in words
+    ]
+    return {**old, "words": clean_words([*kept, *moved], old["trim_end"] - base)}
+
+
 def transcribe(path: Path, start: float, end: float, model_name: str) -> list[dict]:
     import whisper  # slow to import, so only load it when it's needed
 

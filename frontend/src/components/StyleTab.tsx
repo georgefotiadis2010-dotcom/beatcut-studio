@@ -3,6 +3,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { CaptionStyle, Style } from '../api'
 import captions from '../captions.json'
 import FileDrop from './FileDrop'
+import Templates from './Templates'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -157,6 +158,16 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
 
   return (
     <div className="space-y-5">
+      <Section title="Templates">
+        <Templates
+          style={style}
+          onChange={(next) => {
+            onChange(next)
+            onLookShown(next.caption_styles[0])
+          }}
+        />
+      </Section>
+
       <Section title="Cut every">
         <Choice
           label="Cut every"

@@ -38,6 +38,10 @@ export type Style = {
   variant_count: number
 }
 
+/** The parts of a style that aren't about one particular song. */
+export type TemplateStyle = Omit<Style, 'hook_text' | 'more_hooks' | 'ending' | 'ending_text'>
+export type Template = { id: string; name: string; style: TemplateStyle }
+
 export type WhisperModel = 'base' | 'small'
 
 export type Project = {
@@ -85,6 +89,17 @@ function send<T>(method: 'PUT' | 'POST', path: string, body: unknown): Promise<T
   })
 }
 
+export const listTemplates = () => request<Template[]>('/templates')
+export const addTemplate = (name: string, style: Style) =>
+  send<Template>('POST', '/templates', { name, style })
+export const deleteTemplate = (id: string) =>
+  request<{ deleted: string }>(`/templates/${id}`, { method: 'DELETE' })
+
+export const renameProject = (id: string, name: string) =>
+  send<ProjectSummary>('PUT', `/projects/${id}/name`, { name })
+export const deleteProject = (id: string) =>
+  request<{ deleted: string }>(`/projects/${id}`, { method: 'DELETE' })
+
 export const audioUrl = (id: string) => `/api/projects/${id}/audio`
 export const listProjects = () => request<ProjectSummary[]>('/projects')
 export const getProject = (id: string) => request<Project>(`/projects/${id}`)
@@ -95,8 +110,8 @@ export const saveTempo = (id: string, factor: number) =>
 
 export const saveStyle = (id: string, style: Style) =>
   send<Style>('PUT', `/projects/${id}/style`, style)
-export const transcribe = (id: string, model: WhisperModel) =>
-  send<Word[]>('POST', '/lyrics/transcribe', { project_id: id, model })
+export const transcribe = (id: string, model: WhisperModel, whole_song: boolean) =>
+  send<Lyrics>('POST', '/lyrics/transcribe', { project_id: id, model, whole_song })
 export const saveLyrics = (id: string, { words, trim_start, trim_end }: Lyrics) =>
   send<Lyrics>('POST', '/lyrics/save', { project_id: id, words, trim_start, trim_end })
 

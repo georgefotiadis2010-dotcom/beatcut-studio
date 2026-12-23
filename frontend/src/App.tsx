@@ -1,9 +1,11 @@
-import { Clapperboard, Scissors } from 'lucide-react'
+import { Clapperboard, Pencil, Scissors, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
+  deleteProject,
   exportPreviews,
   getProject,
   listProjects,
+  renameProject,
   revealRender,
   saveExcludedClips,
   saveStyle,
@@ -122,6 +124,36 @@ export default function App() {
     }
   }
 
+  async function rename() {
+    const name = project && window.prompt('Rename this song', project.name)?.trim()
+    if (!project || !name) return
+    try {
+      await renameProject(project.id, name)
+      setProjects((list) => list.map((p) => (p.id === project.id ? { ...p, name } : p)))
+      setProject((now) => (now?.id === project.id ? { ...now, name } : now))
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  async function remove() {
+    if (!project) return
+    if (!window.confirm(`Delete "${project.name}" and all its videos? Your footage stays. This can't be undone.`)) return
+    try {
+      await deleteProject(project.id)
+      const rest = projects.filter((p) => p.id !== project.id)
+      setProjects(rest)
+      if (rest[0]) open(await getProject(rest[0].id))
+      else {
+        setProject(null)
+        setTrim(null)
+        setStyle(null)
+      }
+    } catch (e) {
+      fail(e)
+    }
+  }
+
   async function changeTempo(factor: number) {
     if (!project || !trim) return
     try {
@@ -154,6 +186,16 @@ export default function App() {
               </option>
             ))}
           </select>
+        )}
+        {project && (
+          <div className="-ml-2 flex">
+            <button aria-label="Rename song" onClick={rename} className="rounded p-2 text-zinc-400 hover:text-ink">
+              <Pencil size={15} aria-hidden />
+            </button>
+            <button aria-label="Delete song" onClick={remove} className="rounded p-2 text-zinc-400 hover:text-red-300">
+              <Trash2 size={15} aria-hidden />
+            </button>
+          </div>
         )}
         <button
           disabled={!project || render.running}

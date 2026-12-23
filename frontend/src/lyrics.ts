@@ -1,4 +1,4 @@
-import type { Word } from './api'
+import type { Lyrics, Word } from './api'
 import type { Trim } from './trim'
 
 /** Split text into words, sharing the time out by word length. */
@@ -65,25 +65,29 @@ function parseLrc(text: string): Word[] {
   })
 }
 
-/** Read an .lrc or .srt file into words timed from the start of the clip. */
-export function importLyrics(fileName: string, content: string, trim: Trim): Word[] {
+/**
+ * Read an .lrc or .srt file. One timed to the full song is kept whole, so it
+ * works for any section; a shorter one is taken as timed to the current section.
+ */
+export function importLyrics(fileName: string, content: string, trim: Trim, songLength: number): Lyrics {
   const text = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   const words = /\.srt$/i.test(fileName) ? parseSrt(text) : parseLrc(text)
   if (!words.length) throw new Error('No timed lyrics were found in that file.')
 
-  const length = trim.end - trim.start
+  const section = trim.end - trim.start
   // Files that run past the clip must be timed to the full song.
-  const wholeSong = Math.max(...words.map((w) => w.start)) > length
-  const shift = wholeSong ? trim.start : 0
+  const wholeSong = Math.max(...words.map((w) => w.start)) > section
+  const covers = wholeSong ? { start: 0, end: songLength } : trim
+  const length = covers.end - covers.start
   const inside = words
     .map((w) => ({
       word: w.word,
-      start: round(Math.max(0, w.start - shift)),
-      end: round(Math.min(length, w.end - shift)),
+      start: round(Math.max(0, w.start)),
+      end: round(Math.min(length, w.end)),
     }))
     .filter((w) => w.end - w.start >= 0.02)
     .sort((a, b) => a.start - b.start)
     .filter((w, i, all) => i === 0 || w.start > all[i - 1].start)
-  if (!inside.length) throw new Error('That file has no lyrics in the selected part of the song.')
-  return inside
+  if (!inside.length) throw new Error('That file has no lyrics in this song.')
+  return { words: inside, trim_start: covers.start, trim_end: covers.end, edited: true }
 }

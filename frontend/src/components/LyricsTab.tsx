@@ -1,19 +1,56 @@
-import { FileUp, LoaderCircle, Mic, X } from 'lucide-react'
-import { useState } from 'react'
-import { saveLyrics, transcribe, type Lyrics, type Project, type WhisperModel, type Word } from '../api'
+import { FileUp, LoaderCircle, Mic, Play, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { audioUrl, saveLyrics, transcribe, type Lyrics, type Project, type WhisperModel, type Word } from '../api'
 import { importLyrics, spreadWords } from '../lyrics'
 import { formatTime, type Trim } from '../trim'
 
 const BUTTON =
   'flex items-center justify-center gap-1.5 rounded-md border border-line px-3 py-2 text-sm hover:bg-white/5'
 
-type RowProps = { word: Word; onCommit: (text: string) => void }
+const NUDGE = 0.05
+const MIN_WORD = 0.05
 
-function WordRow({ word, onCommit }: RowProps) {
+type NudgeProps = { label: string; value: number; onNudge: (by: number) => void }
+
+function Nudge({ label, value, onNudge }: NudgeProps) {
+  const button = 'rounded border border-line px-2 py-0.5 hover:bg-white/5'
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="w-8 text-zinc-400">{label}</span>
+      <button aria-label={`${label} earlier`} className={button} onClick={() => onNudge(-NUDGE)}>
+        −
+      </button>
+      <span className="w-12 text-center tabular-nums">{value.toFixed(2)}</span>
+      <button aria-label={`${label} later`} className={button} onClick={() => onNudge(NUDGE)}>
+        +
+      </button>
+    </span>
+  )
+}
+
+type RowProps = {
+  word: Word
+  open: boolean
+  onOpen: () => void
+  onCommit: (text: string) => void
+  onTime: (start: number, end: number) => void
+  onPlay: () => void
+}
+
+function WordRow({ word, open, onOpen, onCommit, onTime, onPlay }: RowProps) {
   const [text, setText] = useState(word.word)
   return (
-    <li className="group flex items-center gap-2 rounded-md px-2 focus-within:bg-white/5 hover:bg-white/5">
-      <span className="w-12 shrink-0 text-xs text-zinc-400 tabular-nums">{formatTime(word.start)}</span>
+    <li className="rounded-md px-2 focus-within:bg-white/5 hover:bg-white/5">
+    <div className="group flex items-center gap-2">
+      <button
+        aria-expanded={open}
+        aria-label={`Change timing of "${word.word}"`}
+        title="Change timing"
+        onClick={onOpen}
+        className={`w-12 shrink-0 text-left text-xs tabular-nums hover:text-ink ${open ? 'text-accent' : 'text-zinc-400'}`}
+      >
+        {formatTime(word.start)}
+      </button>
       <input
         aria-label={`Word at ${formatTime(word.start)}`}
         className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none"
@@ -34,6 +71,18 @@ function WordRow({ word, onCommit }: RowProps) {
       >
         <X size={14} aria-hidden />
       </button>
+    </div>
+    {open && (
+      <div className="flex items-center gap-3 pb-2 text-xs">
+        <button aria-label={`Play "${word.word}"`} onClick={onPlay} className="rounded border border-line p-1.5 hover:bg-white/5">
+          <Play size={12} aria-hidden />
+        </button>
+        <div className="space-y-1">
+          <Nudge label="Start" value={word.start} onNudge={(by) => onTime(word.start + by, word.end)} />
+          <Nudge label="End" value={word.end} onNudge={(by) => onTime(word.start, word.end + by)} />
+        </div>
+      </div>
+    )}
     </li>
   )
 }
@@ -43,12 +92,56 @@ type Props = { project: Project; trim: Trim }
 export default function LyricsTab({ project, trim }: Props) {
   const [lyrics, setLyrics] = useState<Lyrics | null>(project.lyrics ?? null)
   const [model, setModel] = useState<WhisperModel>('base')
+  const [wholeSong, setWholeSong] = useState(true)
+  const [openWord, setOpenWord] = useState<number | null>(null)
+  const audio = useRef<HTMLAudioElement | null>(null)
+  const stopTimer = useRef(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
   const stale =
-    lyrics !== null && (lyrics.trim_start !== trim.start || lyrics.trim_end !== trim.end)
+    lyrics !== null && (lyrics.trim_start > trim.start + 0.01 || lyrics.trim_end < trim.end - 0.01)
+
+  /** Seconds from the start of the section to where the lyrics' own times begin. */
+  const shift = lyrics ? lyrics.trim_start - trim.start : 0
+  const visible = (lyrics?.words ?? [])
+    .map((word, index) => ({ word: { ...word, start: word.start + shift, end: word.end + shift }, index }))
+    .filter(({ word }) => word.end > 0.01 && word.start < trim.end - trim.start - 0.01)
+
+  useEffect(
+    () => () => {
+      clearTimeout(stopTimer.current)
+      audio.current?.pause()
+    },
+    [],
+  )
+
+  /** Play one word from the song, with its times counted from the section start. */
+  function play(word: Word) {
+    const player = (audio.current ??= new Audio(audioUrl(project.id)))
+    clearTimeout(stopTimer.current)
+    player.currentTime = Math.max(0, trim.start + word.start)
+    player.play().then(() => {
+      stopTimer.current = window.setTimeout(() => player.pause(), (word.end - word.start) * 1000)
+    }, fail)
+  }
+
+  function retime(index: number, start: number, end: number) {
+    if (!lyrics) return
+    const { words } = lyrics
+    const earliest = index > 0 ? words[index - 1].start + MIN_WORD : 0
+    const latest = words[index + 1]?.start ?? lyrics.trim_end - lyrics.trim_start
+    const round = (n: number) => Math.round(n * 1000) / 1000
+    const from = Math.max(earliest, Math.min(start, latest - MIN_WORD))
+    const to = Math.min(latest, Math.max(end, from + MIN_WORD))
+    if (to - from < MIN_WORD / 2) return
+    // A word can't still be on when the next one starts.
+    const next = words.map((w, i) =>
+      i === index ? { ...w, start: round(from), end: round(to) } : i === index - 1 ? { ...w, end: Math.min(w.end, round(from)) } : w,
+    )
+    save({ ...lyrics, words: next, edited: true })
+  }
 
   function save(next: Lyrics) {
     setLyrics(next)
@@ -71,8 +164,8 @@ export default function LyricsTab({ project, trim }: Props) {
     setBusy(true)
     setError(null)
     try {
-      const words = await transcribe(project.id, model)
-      setLyrics({ words, trim_start: trim.start, trim_end: trim.end, edited: false })
+      setLyrics(await transcribe(project.id, model, wholeSong))
+      setOpenWord(null)
     } catch (e) {
       fail(e)
     } finally {
@@ -82,9 +175,9 @@ export default function LyricsTab({ project, trim }: Props) {
 
   async function importFile(file: File) {
     try {
-      const words = importLyrics(file.name, await file.text(), trim)
+      const imported = importLyrics(file.name, await file.text(), trim, project.duration_sec)
       if (!confirmReplace()) return
-      save({ words, trim_start: trim.start, trim_end: trim.end, edited: true })
+      save(imported)
     } catch (e) {
       fail(e)
     }
@@ -116,6 +209,19 @@ export default function LyricsTab({ project, trim }: Props) {
           <option value="small">More accurate</option>
         </select>
       </div>
+      <label className="flex cursor-pointer items-start gap-3 text-sm">
+        <input
+          type="checkbox"
+          checked={wholeSong}
+          disabled={busy}
+          onChange={(e) => setWholeSong(e.target.checked)}
+          className="mt-0.5 size-4 accent-accent"
+        />
+        <span>
+          Whole song
+          <span className="block text-xs text-zinc-400">Takes longer, but works for any section you pick later.</span>
+        </span>
+      </label>
 
       <label
         className={`${BUTTON} focus-within:outline-2 focus-within:outline-accent ${
@@ -148,24 +254,28 @@ export default function LyricsTab({ project, trim }: Props) {
         </p>
       )}
 
-      {lyrics && lyrics.words.length > 0 && (
+      {visible.length > 0 && (
         <fieldset disabled={busy} className="disabled:opacity-40">
           <ol className="-mx-2">
-          {lyrics.words.map((word, i) => (
+          {visible.map(({ word, index }) => (
             <WordRow
-              key={`${word.start}-${word.word}`}
+              key={`${index}-${word.word}`}
               word={word}
-              onCommit={(text) => replaceWord(i, text)}
+              open={openWord === index}
+              onOpen={() => setOpenWord(openWord === index ? null : index)}
+              onCommit={(text) => replaceWord(index, text)}
+              onTime={(start, end) => retime(index, start - shift, end - shift)}
+              onPlay={() => play(word)}
             />
           ))}
           </ol>
         </fieldset>
       )}
-      {!busy && (!lyrics || lyrics.words.length === 0) && (
+      {!busy && visible.length === 0 && (
         <p className="py-6 text-center text-sm text-zinc-400">
           {lyrics
             ? 'No words found in this part of the song.'
-            : 'Transcribe your selection to get word-by-word lyrics you can edit.'}
+            : 'Transcribe the song to get word-by-word lyrics you can edit.'}
         </p>
       )}
     </div>

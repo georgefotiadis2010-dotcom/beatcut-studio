@@ -70,9 +70,12 @@ def thumbnail(project_id: str, number: int) -> Path | None:
     return thumb if thumb.is_file() else None
 
 
+def is_running(project_id: str) -> bool:
+    return _jobs.get(project_id, {}).get("state") == "running"
+
+
 def cancel(project_id: str) -> None:
-    job = _jobs.get(project_id)
-    if job and job["state"] == "running":
+    if is_running(project_id):
         _cancel.set()
 
 

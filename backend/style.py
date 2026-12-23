@@ -48,3 +48,11 @@ def complete(saved: dict) -> dict:
         saved.setdefault("caption_styles", [saved.pop("caption_style")])
         saved.pop("caption_style", None)
     return {**Style().model_dump(), **saved}
+
+
+# These belong to a song, so templates leave them alone.
+SONG_FIELDS = {"hook_text", "more_hooks", "ending", "ending_text"}
+
+
+def as_template(style: Style) -> dict:
+    return style.model_dump(exclude=SONG_FIELDS)

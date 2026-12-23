@@ -20,7 +20,7 @@ import config
 import lyrics
 import renders
 import store
-from style import Style, complete
+from style import SONG_FIELDS, Style, as_template, complete
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
 
@@ -145,6 +145,31 @@ def get_project(project_id: str) -> dict:
     return require_project(project_id)
 
 
+class Name(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+@api.put("/projects/{project_id}/name")
+def rename_project(project_id: str, body: Name) -> dict:
+    require_project(project_id)
+    store.update_project(project_id, {"name": body.name})
+    return {"id": project_id, "name": body.name}
+
+
+@api.delete("/projects/{project_id}")
+def delete_project(project_id: str) -> dict:
+    """Removes the song and its videos. Footage is shared, so it stays."""
+    project = require_project(project_id)
+    if renders.is_running(project_id):
+        raise HTTPException(409, "This song's videos are still being made. Stop them first.")
+    for path in renders.finished(project_id).values():
+        renders.remove(path)
+    remove_cover(project_id)
+    (config.AUDIO_DIR / project["audio_file"]).unlink(missing_ok=True)
+    store.delete_project(project_id)
+    return {"deleted": project_id}
+
+
 @api.get("/projects/{project_id}/audio")
 def get_audio(project_id: str) -> FileResponse:
     path = config.AUDIO_DIR / require_project(project_id)["audio_file"]
@@ -222,12 +247,15 @@ def get_cover(project_id: str) -> FileResponse:
 class TranscribeRequest(BaseModel):
     project_id: str
     model: Literal["base", "small"] = "base"
+    whole_song: bool = False
 
 
 @api.post("/lyrics/transcribe")
-def transcribe_lyrics(request: TranscribeRequest) -> list[dict]:
+def transcribe_lyrics(request: TranscribeRequest) -> dict:
     project = require_project(request.project_id)
     start, end = project["trim_start"], project["trim_end"]
+    if request.whole_song:
+        start, end = 0.0, project["duration_sec"]
     if start is None or end is None:
         raise HTTPException(422, "Choose a section of the song first.")
     try:
@@ -236,11 +264,13 @@ def transcribe_lyrics(request: TranscribeRequest) -> list[dict]:
         )
     except lyrics.TranscriptionError as error:
         raise HTTPException(500, str(error)) from error
-    store.update_project(
-        project["id"],
-        {"lyrics": {"words": words, "trim_start": start, "trim_end": end, "edited": False}},
-    )
-    return words
+    saved = {"words": words, "trim_start": start, "trim_end": end, "edited": False}
+    old = require_project(project["id"]).get("lyrics")
+    if old and old["trim_start"] <= start and old["trim_end"] >= end:
+        # Redoing one section keeps the lyrics already made for the rest of the song.
+        saved = lyrics.replace_section(old, words, start, end)
+    store.update_project(project["id"], {"lyrics": saved})
+    return saved
 
 
 class Word(BaseModel):
@@ -321,6 +351,33 @@ def delete_clip(clip_id: str) -> dict:
     clips.remove_clip(require_clip(clip_id))
     return {"deleted": clip_id}
 
+
+
+class Template(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    style: Style
+
+
+@api.get("/templates")
+def list_templates() -> list[dict]:
+    # Filled in like projects, so old templates keep working as settings are added.
+    return [
+        {**t, "style": {k: v for k, v in complete(t["style"]).items() if k not in SONG_FIELDS}}
+        for t in sorted(store.list_templates(), key=lambda t: t["name"].lower())
+    ]
+
+
+@api.post("/templates")
+def add_template(template: Template) -> dict:
+    saved = {"id": uuid.uuid4().hex[:12], "name": template.name, "style": as_template(template.style)}
+    store.save_template(saved)
+    return saved
+
+
+@api.delete("/templates/{template_id}")
+def delete_template(template_id: str) -> dict:
+    store.delete_template(template_id)
+    return {"deleted": template_id}
 
 
 class Board(BaseModel):
