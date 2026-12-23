@@ -165,3 +165,22 @@ def analyze(path: Path) -> dict:
         "suggested_start": round(start, 3),
         "suggested_end": round(end, 3),
     }
+
+
+def scale_tempo(detected: dict, factor: float) -> dict:
+    """Beat grid at half, normal or double the detected tempo."""
+    beats, downbeats = detected["beats"], detected["downbeats"]
+    if factor != 1 and len(beats) > 1 and downbeats:
+        phase = beats.index(downbeats[0]) % 2
+        if factor == 2:
+            downbeats = beats[phase::2]
+            middles = [round((a + b) / 2, 3) for a, b in zip(beats, beats[1:])]
+            beats = sorted(beats + middles)
+        else:
+            beats, downbeats = beats[phase::2], downbeats[::2]
+    return {
+        "bpm": round(detected["bpm"] * factor, 1),
+        "beats": beats,
+        "downbeats": downbeats,
+        "tempo_factor": factor,
+    }

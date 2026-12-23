@@ -1,63 +1,164 @@
-import { CircleCheck, CircleX, Scissors } from 'lucide-react'
+import { Clapperboard, Scissors } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import {
+  getProject,
+  listProjects,
+  saveTempo,
+  saveTrim,
+  uploadSong,
+  type Project,
+  type ProjectSummary,
+} from './api'
+import SongDrop from './components/SongDrop'
+import TrimEditor from './components/TrimEditor'
+import { windowAt, type Trim } from './trim'
 
-type Health = {
-  ffmpeg_ok: boolean
-  ffmpeg_version: string | null
-  ffprobe_ok: boolean
-  ffprobe_version: string | null
-  captions_ok: boolean
-}
-
-function Check({ label, ok, detail }: { label: string; ok: boolean; detail: string }) {
-  const Icon = ok ? CircleCheck : CircleX
-  return (
-    <li className="flex items-center gap-3 px-4 py-3">
-      <Icon size={18} className={ok ? 'text-emerald-400' : 'text-red-400'} aria-hidden />
-      <span>{label}</span>
-      <span className="ml-auto text-sm text-zinc-400">{detail}</span>
-    </li>
-  )
-}
+const TABS = ['Audio', 'Lyrics', 'Footage', 'Style & Hook'] as const
+const LAST_PROJECT = 'beatcut.project'
 
 export default function App() {
-  const [health, setHealth] = useState<Health | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [tab, setTab] = useState<(typeof TABS)[number]>('Audio')
+  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [project, setProject] = useState<Project | null>(null)
+  const [trim, setTrim] = useState<Trim | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
+
+  function changeTrim(id: string, next: Trim) {
+    setTrim(next)
+    saveTrim(id, next).then(() => setError(null), fail)
+  }
+
+  function open(next: Project) {
+    localStorage.setItem(LAST_PROJECT, next.id)
+    setProject(next)
+    if (next.trim_start !== null && next.trim_end !== null) {
+      setTrim({ start: next.trim_start, end: next.trim_end })
+    } else {
+      changeTrim(next.id, windowAt(next, next.suggested_start, 30))
+    }
+  }
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((res) => {
-        if (!res.ok) throw new Error(`Health check returned ${res.status}`)
-        return res.json()
+    listProjects()
+      .then(async (list) => {
+        setProjects(list)
+        const last = localStorage.getItem(LAST_PROJECT)
+        const pick = list.find((p) => p.id === last) ?? list[0]
+        if (pick) open(await getProject(pick.id))
       })
-      .then(setHealth)
-      .catch(() => setFailed(true))
+      .catch(fail)
   }, [])
 
+  async function upload(file: File) {
+    setUploading(true)
+    setError(null)
+    try {
+      const created = await uploadSong(file)
+      setProjects((list) => [{ id: created.id, name: created.name }, ...list])
+      open(created)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function changeTempo(factor: number) {
+    if (!project || !trim) return
+    try {
+      const next = await saveTempo(project.id, factor)
+      setProject(next)
+      // The beat grid moved, so line the trim up with it again.
+      changeTrim(next.id, windowAt(next, trim.start, trim.end - trim.start))
+    } catch (e) {
+      fail(e)
+    }
+  }
+
   return (
-    <div className="min-h-screen">
-      <header className="flex h-14 items-center gap-2 border-b border-line bg-panel px-4 font-semibold">
-        <Scissors size={18} aria-hidden />
-        BeatCut Studio
+    <div className="flex h-screen flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-panel px-4">
+        <div className="flex items-center gap-2 font-semibold whitespace-nowrap">
+          <Scissors size={18} className="text-accent" aria-hidden />
+          BeatCut Studio
+        </div>
+        {projects.length > 0 && (
+          <select
+            aria-label="Project"
+            className="w-56 truncate rounded-md border border-line bg-bg px-2 py-1.5 text-sm"
+            value={project?.id ?? ''}
+            onChange={(e) => getProject(e.target.value).then(open).catch(fail)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button
+          disabled
+          title="Rendering isn't built yet"
+          className="ml-auto flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium whitespace-nowrap text-bg disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Clapperboard size={16} aria-hidden />
+          Export / Batch Generate
+        </button>
       </header>
-      <main className="mx-auto max-w-md px-4 py-16">
-        <h1 className="mb-4 text-lg font-semibold">Environment check</h1>
-        {failed && (
-          <p className="text-red-400">Can't reach the backend. Start it with ./dev.sh, then reload.</p>
-        )}
-        {!failed && !health && <p className="text-zinc-400">Checking…</p>}
-        {health && (
-          <ul className="divide-y divide-line rounded-lg border border-line bg-panel">
-            <Check label="FFmpeg" ok={health.ffmpeg_ok} detail={health.ffmpeg_version ?? 'Not found'} />
-            <Check label="FFprobe" ok={health.ffprobe_ok} detail={health.ffprobe_version ?? 'Not found'} />
-            <Check
-              label="Caption burn-in"
-              ok={health.captions_ok}
-              detail={health.captions_ok ? 'Available' : 'Needs ffmpeg-full'}
-            />
-          </ul>
-        )}
-      </main>
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="flex w-[340px] shrink-0 flex-col border-r border-line bg-panel">
+          <div role="tablist" className="flex border-b border-line text-sm">
+            {TABS.map((name) => (
+              <button
+                key={name}
+                role="tab"
+                aria-selected={tab === name}
+                onClick={() => setTab(name)}
+                className={`flex-1 border-b-2 px-2 py-3 whitespace-nowrap ${
+                  tab === name ? 'border-accent' : 'border-transparent text-zinc-400 hover:text-ink'
+                }`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            {error && (
+              <p role="alert" className="mb-4 rounded-md bg-red-500/15 px-3 py-2 text-sm text-red-300">
+                {error}
+              </p>
+            )}
+            {/* Stays mounted so the loop keeps playing while other tabs are open. */}
+            <div role="tabpanel" hidden={tab !== 'Audio'} className="space-y-6">
+              {project && trim && (
+                <TrimEditor
+                  key={project.id}
+                  project={project}
+                  trim={trim}
+                  onTrim={(next) => changeTrim(project.id, next)}
+                  onTempo={changeTempo}
+                />
+              )}
+              <SongDrop busy={uploading} compact={project !== null} onFile={upload} />
+            </div>
+            {tab !== 'Audio' && (
+              <p role="tabpanel" className="py-12 text-center text-sm text-zinc-400">
+                {tab} isn't built yet.
+              </p>
+            )}
+          </div>
+        </aside>
+
+        <main className="flex min-w-0 flex-1 items-center justify-center p-6">
+          <div className="flex aspect-[9/16] h-full max-h-[720px] items-center justify-center rounded-xl border border-line bg-black px-6 text-center text-sm text-zinc-400">
+            Your video preview will appear here
+          </div>
+        </main>
+      </div>
     </div>
   )
 }

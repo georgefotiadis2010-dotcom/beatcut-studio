@@ -6,8 +6,11 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 import analysis
 import config
@@ -89,12 +92,18 @@ def upload_audio(file: UploadFile) -> dict:
     try:
         with path.open("wb") as out:
             shutil.copyfileobj(file.file, out)
+        result = analysis.analyze(path)
         project = {
             "id": project_id,
             "name": Path(name).stem,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "audio_file": path.name,
-            **analysis.analyze(path),
+            **result,
+            # Kept so tempo changes always start from the original detection.
+            "detected": {key: result[key] for key in ("bpm", "beats", "downbeats")},
+            "tempo_factor": 1,
+            "trim_start": None,
+            "trim_end": None,
         }
         store.save_project(project)
     except analysis.AudioError as error:
@@ -104,6 +113,58 @@ def upload_audio(file: UploadFile) -> dict:
         path.unlink(missing_ok=True)
         raise
     return project
+
+
+
+def require_project(project_id: str) -> dict:
+    project = store.get_project(project_id)
+    if project is None:
+        raise HTTPException(404, "Project not found.")
+    return project
+
+
+@api.get("/projects")
+def list_projects() -> list[dict]:
+    projects = sorted(store.list_projects(), key=lambda p: p["created_at"], reverse=True)
+    return [{"id": p["id"], "name": p["name"]} for p in projects]
+
+
+@api.get("/projects/{project_id}")
+def get_project(project_id: str) -> dict:
+    return require_project(project_id)
+
+
+@api.get("/projects/{project_id}/audio")
+def get_audio(project_id: str) -> FileResponse:
+    path = config.AUDIO_DIR / require_project(project_id)["audio_file"]
+    if not path.is_file():
+        raise HTTPException(404, "This project's audio file is missing.")
+    return FileResponse(path)
+
+
+class Trim(BaseModel):
+    start: float
+    end: float
+
+
+@api.put("/projects/{project_id}/trim")
+def set_trim(project_id: str, trim: Trim) -> dict:
+    duration = require_project(project_id)["duration_sec"]
+    if not 0 <= trim.start < trim.end <= duration:
+        raise HTTPException(422, "The trim must sit inside the song.")
+    return store.update_project(
+        project_id, {"trim_start": trim.start, "trim_end": trim.end}
+    )
+
+
+class Tempo(BaseModel):
+    factor: Literal[0.5, 1, 2]
+
+
+@api.put("/projects/{project_id}/tempo")
+def set_tempo(project_id: str, tempo: Tempo) -> dict:
+    detected = require_project(project_id)["detected"]
+    return store.update_project(project_id, analysis.scale_tempo(detected, tempo.factor))
 
 
 app.include_router(api)
