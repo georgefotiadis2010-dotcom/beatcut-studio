@@ -1,0 +1,487 @@
+// The whole backend, running inside the page. Used by the GitHub Pages version,
+// where songs, clips and videos stay in this browser. Mirrors backend/main.py.
+import {
+  ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, type InputVideoTrack,
+} from 'mediabunny'
+import type { Board, Clip, ClipColor, Lyrics, RenderStatus, Shot, Style, WhisperModel } from '../api'
+import { SAMPLE_RATE, scaleTempo, type Analysis } from './analysis'
+import { register, release } from './blobs'
+import { mixDown, replaceSection, transcribe } from './lyrics'
+import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from './plan'
+import { Cancelled, renderVideo, toJpeg } from './render'
+import * as store from './store'
+import type { Recipe, StoredClip, StoredProject, StoredVideo } from './store'
+
+const DEFAULT_STYLE: Style = {
+  cut_density: '2', hook_text: '', more_hooks: [], hook_size: 84, hook_position: 'top',
+  caption_styles: ['bold'], show: 'both', text_color: '#ffffff', accent: '#ffd400', safe_zone: true,
+  beat_zoom: true, dark_overlay: 15, bars: false, grain: 0, vignette: false,
+  ending: false, ending_text: '', ending_seconds: 3, variant_count: 3,
+}
+
+const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
+const extension = (name: string) => name.slice(name.lastIndexOf('.')).toLowerCase()
+const round = (n: number) => Math.round(n * 1000) / 1000
+const byName = (a: { name: string }, b: { name: string }) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+
+/** Ask the browser not to clear BeatCut's files when it runs low on space. */
+const keepFiles = () => void navigator.storage?.persist?.().catch(() => {})
+
+async function requireProject(id: string): Promise<StoredProject> {
+  const project = await store.get('projects', id)
+  if (!project) throw new Error('Project not found.')
+  return { ...project, style: { ...DEFAULT_STYLE, ...project.style } }
+}
+
+async function requireFile(id: string): Promise<Blob> {
+  const found = await store.get('files', id)
+  if (!found) throw new Error('A file this needs is missing from this browser.')
+  return found.file
+}
+
+// --- Songs ------------------------------------------------------------------
+
+function analyzeInBackground(samples: Float32Array<ArrayBuffer>): Promise<Analysis> {
+  const worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' })
+  return new Promise<Analysis>((resolve, reject) => {
+    worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.result))
+    worker.onerror = () => reject(new Error("The beat couldn't be found. Reload the page and try again."))
+    worker.postMessage(samples, [samples.buffer])
+  }).finally(() => worker.terminate())
+}
+
+async function addSong(file: File): Promise<StoredProject> {
+  if (!['.mp3', '.wav', '.m4a'].includes(extension(file.name))) throw new Error('Upload an .mp3, .wav or .m4a file.')
+  let song: AudioBuffer
+  try {
+    song = await new OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(await file.arrayBuffer())
+  } catch {
+    throw new Error("This file couldn't be read as audio.")
+  }
+  const result = await analyzeInBackground(mixDown(song))
+  const id = newId()
+  const project: StoredProject = {
+    id,
+    name: file.name.slice(0, -extension(file.name).length),
+    created_at: new Date().toISOString(),
+    ...result,
+    // Kept so tempo changes always start from the original detection.
+    detected: { bpm: result.bpm, beats: result.beats, downbeats: result.downbeats },
+    tempo_factor: 1,
+    trim_start: null,
+    trim_end: null,
+    style: DEFAULT_STYLE,
+  }
+  await store.put('files', { id: `audio/${id}`, file })
+  await store.put('projects', project)
+  register(`audio/${id}`, file)
+  keepFiles()
+  return project
+}
+
+async function openProject(id: string): Promise<StoredProject> {
+  const project = await requireProject(id)
+  register(`audio/${id}`, await requireFile(`audio/${id}`))
+  if (project.cover) register(`cover/${project.cover}`, await requireFile(`cover/${project.cover}`))
+  return project
+}
+
+async function deleteProject(id: string) {
+  const { cover } = await requireProject(id)
+  if (jobs.get(id)?.state === 'running') throw new Error("This song's videos are still being made. Stop them first.")
+  for (const video of await store.videosOf(id)) await removeVideo(video)
+  for (const key of [`audio/${id}`, ...(cover ? [`cover/${cover}`] : [])]) {
+    await store.remove('files', key)
+    release(key)
+  }
+  await store.remove('projects', id)
+  return { deleted: id }
+}
+
+async function setCover(id: string, file: File) {
+  const old = (await requireProject(id)).cover
+  let image: ImageBitmap
+  try {
+    image = await createImageBitmap(file)
+  } catch {
+    throw new Error("This file couldn't be read as an image. Try a JPG or PNG.")
+  }
+  const scale = Math.min(1, 1600 / image.width)
+  const canvas = Object.assign(document.createElement('canvas'), {
+    width: Math.round(image.width * scale), height: Math.round(image.height * scale),
+  })
+  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const cover = `${id}-${newId().slice(0, 6)}.jpg`, picture = await toJpeg(canvas)
+  await store.put('files', { id: `cover/${cover}`, file: picture })
+  await store.updateProject(id, { cover })
+  register(`cover/${cover}`, picture)
+  if (old) await store.remove('files', `cover/${old}`)
+  return { cover }
+}
+
+// --- Lyrics -----------------------------------------------------------------
+
+async function makeLyrics(id: string, model: WhisperModel, wholeSong: boolean): Promise<Lyrics> {
+  const project = await requireProject(id)
+  const start = wholeSong ? 0 : project.trim_start, end = wholeSong ? project.duration_sec : project.trim_end
+  if (start === null || end === null) throw new Error('Choose a section of the song first.')
+  const step = (detail: string) => window.dispatchEvent(new CustomEvent('beatcut:lyrics', { detail }))
+  const words = await transcribe(await requireFile(`audio/${id}`), start, end, model, step)
+  let lyrics: Lyrics = { words, trim_start: start, trim_end: end, edited: false }
+  const old = (await requireProject(id)).lyrics
+  // Redoing one section keeps the lyrics already made for the rest of the song.
+  if (old && old.trim_start <= start && old.trim_end >= end) lyrics = replaceSection(old, words, start, end)
+  await store.updateProject(id, { lyrics })
+  return lyrics
+}
+
+// --- Clips ------------------------------------------------------------------
+
+// Where each color family ends, in degrees around the color wheel.
+const HUES: [number, ClipColor][] = [
+  [16, 'red'], [42, 'orange'], [68, 'yellow'], [160, 'green'], [195, 'teal'],
+  [255, 'blue'], [290, 'purple'], [342, 'pink'], [361, 'red'],
+]
+
+/** The color family that stands out most in a picture. */
+function mainColor(picture: CanvasImageSource): ClipColor {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 48, height: 48 })
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  ctx.drawImage(picture, 0, 0, 48, 48)
+  const { data } = ctx.getImageData(0, 0, 48, 48)
+  const totals = new Map<ClipColor, number>()
+  let sum = 0
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = [data[i] / 255, data[i + 1] / 255, data[i + 2] / 255]
+    const high = Math.max(r, g, b), chroma = high - Math.min(r, g, b)
+    if (!chroma) continue
+    sum += chroma
+    const sixth = high === r ? ((g - b) / chroma + 6) % 6 : high === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4
+    const name = HUES.find(([end]) => sixth * 60 < end)![1]
+    // Vivid pixels count for more than dull ones.
+    totals.set(name, (totals.get(name) ?? 0) + chroma)
+  }
+  if (sum / (48 * 48) < 0.07) return 'mono'
+  return [...totals].reduce((best, next) => (next[1] > best[1] ? next : best))[0]
+}
+
+let proresReady = false
+
+/** ProRes files are huge and slow to read, so keep a compact H.264 copy instead. */
+async function compact(input: Input, track: InputVideoTrack): Promise<Blob> {
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() })
+  const height = Math.min(1920, await track.getDisplayHeight())
+  const conversion = await Conversion.init({
+    input,
+    output,
+    video: { height: height - (height % 2), fit: 'cover', codec: 'avc', bitrate: 16_000_000, keyFrameInterval: 1, forceTranscode: true },
+    audio: { discard: true },
+    tags: {}, // clips can carry location and other personal details
+  })
+  await conversion.execute()
+  return new Blob([output.target.buffer!], { type: 'video/mp4' })
+}
+
+async function addClip(file: Blob, name: string, tag: string): Promise<Clip> {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  try {
+    const track = await input.getPrimaryVideoTrack().catch(() => null)
+    if (!track) throw new Error("This file couldn't be read as a video.")
+    if ((await track.getCodec()) === 'prores') {
+      const { registerProresDecoder } = await import('@mediabunny/prores')
+      if (!proresReady) registerProresDecoder()
+      proresReady = true
+      return await addClip(await compact(input, track), name, tag)
+    }
+    if (!(await track.canDecode())) {
+      throw new Error("This browser can't open this kind of video. Try Chrome or Safari, or save it as H.264 first.")
+    }
+    const first = await track.getFirstTimestamp(), duration = (await track.computeDuration()) - first
+    // A quarter of the way in avoids the black or shaky frames clips often open with.
+    const still = await new CanvasSink(track, { width: 320 }).getCanvas(first + duration / 4)
+    if (!still || duration <= 0) throw new Error('No frames could be read from this video.')
+    const picture = Object.assign(document.createElement('canvas'), { width: still.canvas.width, height: still.canvas.height })
+    picture.getContext('2d')!.drawImage(still.canvas, 0, 0)
+    const id = newId(), thumb = await toJpeg(picture)
+    const clip: StoredClip = {
+      id,
+      name,
+      pack_tag: tag.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'my-footage',
+      source: 'upload',
+      added_at: new Date().toISOString(),
+      duration: round(duration),
+      width: await track.getDisplayWidth(),
+      height: await track.getDisplayHeight(),
+      fps: Math.round((await track.computePacketStats(120)).averagePacketRate * 100) / 100,
+      color: mainColor(picture),
+    }
+    await store.put('files', { id: `clip/${id}`, file })
+    await store.put('files', { id: `thumb/${id}`, file: thumb })
+    await store.put('clips', clip)
+    register(`thumb/${id}`, thumb)
+    keepFiles()
+    return clip
+  } finally {
+    input.dispose()
+  }
+}
+
+async function addClips(files: File[], tag: string) {
+  const clips: Clip[] = [], errors: { name: string; detail: string }[] = []
+  for (const file of files) {
+    try {
+      if (!['.mp4', '.mov'].includes(extension(file.name))) throw new Error('Only .mp4 and .mov files work here.')
+      clips.push(await addClip(file, file.name, tag))
+    } catch (e) {
+      errors.push({ name: file.name, detail: e instanceof Error ? e.message : String(e) })
+    }
+  }
+  return { clips, errors }
+}
+
+async function listClips(): Promise<StoredClip[]> {
+  const clips = await store.list('clips')
+  await Promise.all(clips.map(async ({ id }) => register(`thumb/${id}`, await requireFile(`thumb/${id}`))))
+  return clips.sort((a, b) => b.added_at.localeCompare(a.added_at))
+}
+
+async function deleteClip(id: string) {
+  await store.remove('clips', id)
+  await store.remove('files', `clip/${id}`)
+  await store.remove('files', `thumb/${id}`)
+  release(`thumb/${id}`)
+  return { deleted: id }
+}
+
+// --- Videos -----------------------------------------------------------------
+
+type Job = Omit<RenderStatus, 'videos'>
+const jobs = new Map<string, Job>()
+let stopping = false
+
+const videoKey = (video: StoredVideo) => `video/${video.id}/${video.made_at}`
+
+async function removeVideo(video: StoredVideo) {
+  await store.remove('videos', video.id)
+  release(videoKey(video))
+  release(`${videoKey(video)}/thumb`)
+}
+
+async function status(id: string): Promise<RenderStatus> {
+  const job = jobs.get(id) ?? { state: 'idle', current: 0, total: 0, progress: 0, error: null, note: null }
+  const videos = (await store.videosOf(id)).sort((a, b) => a.number - b.number)
+  return {
+    ...job,
+    videos: videos.map((v) => ({
+      number: v.number,
+      draft: v.recipe.draft,
+      swappable: true,
+      url: register(videoKey(v), v.file),
+      thumb: register(`${videoKey(v)}/thumb`, v.thumb),
+      size: v.file.size,
+      made_at: v.made_at,
+    })),
+  }
+}
+
+async function start(id: string, draft: boolean) {
+  const project = await requireProject(id)
+  const { trim_start, trim_end, style } = project
+  if (trim_start === null || trim_end === null) throw new Error('Choose a section of the song in the Audio tab first.')
+  const excluded = new Set(project.excluded_clips)
+  const footage = (await store.list('clips')).filter((c) => !excluded.has(c.id))
+  if (!footage.length) throw new Error('Add or select at least one clip in the Footage tab first.')
+
+  const wantsLyrics = style.show === 'both' || style.show === 'lyrics'
+  const words = wantsLyrics ? captionWords(project) : []
+  const plan = buildBeatPlan(project.beats, trim_start, trim_end, style.cut_density, project.energy_curve)
+  const lengths = toFrames(plan).map((n) => n / FPS)
+  const tasks = new Map<number, Recipe>()
+  for (let number = 1; number <= style.variant_count; number++) {
+    const [hook, look] = lookFor(style, number)
+    tasks.set(number, {
+      draft, plan, words, look, style,
+      trim: [trim_start, trim_end],
+      hook: style.show === 'both' || style.show === 'hook' ? hook : '',
+      downbeats: project.downbeats,
+      shots: pickSlices(footage.map((c) => c.duration), lengths).map((s) => ({ clip: footage[s.clip].id, start: round(s.start) })),
+    })
+  }
+  const note = words.length || !wantsLyrics ? null : 'Made without captions, because this section has no lyrics yet.'
+  return launch(project, tasks, note, true)
+}
+
+async function exportPreviews(id: string, numbers: number[] | null) {
+  const tasks = new Map<number, Recipe>()
+  for (const { number, recipe } of await store.videosOf(id)) {
+    if (recipe.draft && (!numbers || numbers.includes(number))) tasks.set(number, { ...recipe, draft: false })
+  }
+  if (!tasks.size) throw new Error('There are no previews to export.')
+  return launch(await requireProject(id), tasks)
+}
+
+/** Use another clip for one shot. Choosing the same clip picks a different moment from it. */
+async function swap(id: string, number: number, shot: number, clipId: string) {
+  const video = await store.get('videos', `${id}/${number}`), clip = await store.get('clips', clipId)
+  if (!video || !clip || !video.recipe.shots[shot]) throw new Error('That clip or shot no longer exists.')
+  const room = Math.max(0, clip.duration - video.recipe.plan[shot] - 0.1)
+  const shots = video.recipe.shots.with(shot, { clip: clipId, start: round(Math.random() * room) })
+  return launch(await requireProject(id), new Map([[number, { ...video.recipe, shots }]]))
+}
+
+async function launch(project: StoredProject, tasks: Map<number, Recipe>, note: string | null = null, replaceAll = false) {
+  if ([...tasks.values()].some((r) => r.style.ending) && !project.cover) {
+    throw new Error('Add your cover art under Ending in the Style tab, or turn the ending off.')
+  }
+  const known = new Set((await store.list('clips')).map((c) => c.id))
+  for (const [number, recipe] of tasks) {
+    if (recipe.shots.some((s) => !known.has(s.clip))) {
+      throw new Error(`Version ${number} uses a clip you've deleted. Swap that shot, or generate again.`)
+    }
+  }
+  if ([...jobs.values()].some((j) => j.state === 'running')) {
+    throw new Error('Videos are already being made. Wait for them to finish.')
+  }
+  const job: Job = { state: 'running', current: 1, total: tasks.size, progress: 0, error: null, note }
+  jobs.set(project.id, job)
+  stopping = false
+  void makeAll(project, tasks, job, replaceAll)
+  return status(project.id)
+}
+
+const warnBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault()
+
+async function makeAll(project: StoredProject, tasks: Map<number, Recipe>, job: Job, replaceAll: boolean) {
+  addEventListener('beforeunload', warnBeforeLeaving)
+  // A phone that goes to sleep would pause the work.
+  const awake = await navigator.wakeLock?.request('screen').catch(() => null)
+  let made = 0
+  try {
+    const song = await requireFile(`audio/${project.id}`)
+    const cover = project.cover ? await requireFile(`cover/${project.cover}`) : null
+    for (const [number, recipe] of tasks) {
+      Object.assign(job, { current: made + 1, progress: 0 })
+      const used = [...new Set(recipe.shots.map((s) => s.clip))]
+      const clips = new Map(await Promise.all(used.map(async (c) => [c, await requireFile(`clip/${c}`)] as const)))
+      const result = await renderVideo({
+        recipe, song, cover, clips,
+        onProgress: (share) => (job.progress = share),
+        cancelled: () => stopping,
+      })
+      const id = `${project.id}/${number}`, old = await store.get('videos', id)
+      await store.put('videos', { id, project: project.id, number, made_at: new Date().toISOString(), recipe, ...result })
+      if (old) {
+        release(videoKey(old))
+        release(`${videoKey(old)}/thumb`)
+      }
+      made++
+    }
+    if (replaceAll) {
+      // Drop leftovers from an earlier, larger batch.
+      for (const video of await store.videosOf(project.id)) if (!tasks.has(video.number)) await removeVideo(video)
+    }
+    job.state = 'done'
+  } catch (e) {
+    if (e instanceof Cancelled) {
+      Object.assign(job, { state: 'cancelled', note: `Stopped after ${made} new video${made === 1 ? '' : 's'}.` })
+    } else {
+      console.error(e)
+      Object.assign(job, { state: 'error', error: e instanceof Error ? e.message : 'Something went wrong while making the video.' })
+    }
+  } finally {
+    removeEventListener('beforeunload', warnBeforeLeaving)
+    void awake?.release()
+  }
+}
+
+async function listShots(id: string, number: number): Promise<Shot[]> {
+  const video = await store.get('videos', `${id}/${number}`)
+  if (!video) throw new Error('Video not found.')
+  let at = 0
+  return video.recipe.shots.map(({ clip }, i) => {
+    const length = video.recipe.plan[i], shot = { clip, at: round(at), length: round(length) }
+    at += length
+    return shot
+  })
+}
+
+// --- Requests ---------------------------------------------------------------
+
+/** Answers the same requests as the Mac's backend. */
+export async function handle(method: string, path: string, body: any): Promise<unknown> {
+  const [area, id, action, extra] = path.slice(1).split('/')
+  switch (`${method} ${area}`) {
+    case 'GET projects':
+      if (id) return openProject(id)
+      return (await store.list('projects'))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((p) => ({ id: p.id, name: p.name }))
+    case 'DELETE projects':
+      return deleteProject(id)
+    case 'POST projects':
+      return setCover(id, body.get('file'))
+    case 'PUT projects':
+      switch (action) {
+        case 'name':
+          await store.updateProject(id, { name: body.name.slice(0, 100) })
+          return { id, name: body.name }
+        case 'trim':
+          return store.updateProject(id, { trim_start: body.start, trim_end: body.end })
+        case 'tempo':
+          return store.updateProject(id, scaleTempo((await requireProject(id)).detected, body.factor))
+        case 'style':
+          return (await store.updateProject(id, { style: body })).style
+        case 'clips':
+          await store.updateProject(id, { excluded_clips: body.excluded })
+          return body
+      }
+      break
+    case 'POST audio':
+      return addSong(body.get('file'))
+    case 'POST lyrics': {
+      if (id === 'transcribe') return makeLyrics(body.project_id, body.model, body.whole_song)
+      const { project_id, words, trim_start, trim_end } = body
+      const lyrics: Lyrics = { words: words.toSorted((a: { start: number }, b: { start: number }) => a.start - b.start), trim_start, trim_end, edited: true }
+      await store.updateProject(project_id, { lyrics })
+      return lyrics
+    }
+    case 'GET clips':
+      return listClips()
+    case 'POST clips':
+      return addClips(body.getAll('files'), body.get('pack_tag'))
+    case 'DELETE clips':
+      return deleteClip(id)
+    case 'GET templates':
+      return (await store.list('templates')).sort(byName)
+    case 'POST templates': {
+      // These belong to a song, so templates leave them alone.
+      const { hook_text, more_hooks, ending, ending_text, ...style } = body.style as Style
+      const template = { id: newId(), name: body.name, style }
+      await store.put('templates', template)
+      return template
+    }
+    case 'GET boards':
+      return (await store.list('boards')).sort(byName)
+    case 'POST boards':
+    case 'PUT boards': {
+      const board: Board = { id: id ?? newId(), name: body.name, clips: body.clips }
+      await store.put('boards', board)
+      return board
+    }
+    case 'DELETE templates':
+    case 'DELETE boards':
+      await store.remove(area as 'templates' | 'boards', id)
+      return { deleted: id }
+    case 'GET render':
+      return action ? listShots(id, Number(action)) : status(id)
+    case 'POST render':
+      if (!id) return start(body.project_id, body.draft)
+      if (action === 'export') return exportPreviews(id, body.numbers)
+      if (action === 'cancel') {
+        if (jobs.get(id)?.state === 'running') stopping = true
+        return status(id)
+      }
+      if (extra === 'swap') return swap(id, Number(action), body.shot, body.clip_id)
+  }
+  throw new Error("This isn't available in the browser version.")
+}

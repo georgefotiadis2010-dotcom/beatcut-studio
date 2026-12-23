@@ -1,6 +1,6 @@
-import { ArrowLeftRight, Clapperboard, Download, FolderOpen } from 'lucide-react'
+import { ArrowLeftRight, Clapperboard, Download, FolderOpen, Share } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { RenderStatus } from '../api'
+import { IN_BROWSER, type RenderStatus } from '../api'
 import ShotSwapper from './ShotSwapper'
 
 /** Areas the TikTok and Reels interface covers, as a share of the frame. */
@@ -13,6 +13,13 @@ function SafeZones() {
       <div className={`${zone} top-[40%] right-0 bottom-[20%] w-[11%]`} />
     </div>
   )
+}
+
+/** Opens the phone's share sheet, which can save to Photos or send straight to an app. */
+async function share(url: string, name: string) {
+  const file = new File([await (await fetch(url)).blob()], name, { type: 'video/mp4' })
+  // Closing the sheet without choosing anything counts as an error, so ignore those.
+  await navigator.share({ files: [file] }).catch(() => {})
 }
 
 type Props = {
@@ -171,13 +178,22 @@ export default function VideoStage({ status, running, error, count, projectName,
                 Swap a clip
               </button>
             )}
-            <button
+            {!IN_BROWSER && <button
               onClick={() => onReveal(video.number)}
               className="hidden items-center gap-2 text-sm text-zinc-400 hover:text-ink md:flex"
             >
               <FolderOpen size={16} aria-hidden />
               Show in Finder
-            </button>
+            </button>}
+            {IN_BROWSER && !video.draft && 'share' in navigator && (
+              <button
+                onClick={() => share(video.url, `${projectName} v${video.number}.mp4`)}
+                className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink md:hidden"
+              >
+                <Share size={16} aria-hidden />
+                Share or save to Photos
+              </button>
+            )}
             <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-400">
               <input
                 type="checkbox"

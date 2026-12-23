@@ -1,58 +1,15 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BeatCut Studio</title>
-<meta name="description" content="Turn one song into a batch of vertical videos, cut to the beat, on your own Mac.">
-<style>
-  * { box-sizing: border-box }
-  body { margin: 0; background: #0f0f11; color: #f4f4f5; font: 17px/1.6 "Avenir Next", system-ui, sans-serif }
-  main { max-width: 960px; margin: auto; padding: 72px 20px }
-  h1 { font-size: clamp(36px, 7vw, 64px); line-height: 1.1; margin: 0 0 16px; text-wrap: balance }
-  h2 { font-size: 24px; margin: 64px 0 12px }
-  p, li { color: #b4b4bb; max-width: 62ch }
-  .name { color: #ff7a59; font-weight: 600 }
-  img { width: 100%; height: auto; border: 1px solid #2a2a2e; border-radius: 12px; margin-top: 16px }
-  a { color: #ff7a59 }
-  .open { display: inline-block; margin: 8px 0 4px; padding: 14px 28px; border-radius: 8px; background: #ff7a59; color: #0f0f11; font-weight: 600; text-decoration: none }
-  .open:hover { filter: brightness(1.1) }
-  small { display: block; color: #a1a1aa }
-</style>
-</head>
-<body>
-<main>
-  <p class="name">BeatCut Studio</p>
-  <h1>One song in. A batch of videos out.</h1>
-  <p>BeatCut Studio cuts your footage to the beat, adds your lyrics and hook, and makes vertical videos for TikTok, Reels and Shorts. It runs on your Mac, with no watermark and no subscription.</p>
-  <a class="open" id="open" href="http://127.0.0.1:8000/">Open BeatCut Studio</a>
-  <small>Works on a Mac with BeatCut installed.</small>
-  <img src="style.png" width="1280" height="800" alt="The style tab, with templates, hooks and a live caption preview">
-
-  <h2>What it does</h2>
-  <ul>
-    <li>Finds the beat and cuts on it</li>
-    <li>Transcribes your lyrics and times every word</li>
-    <li>Offers 11 caption styles and 7 genre starting looks</li>
-    <li>Makes up to 50 versions with different hooks, styles and shots</li>
-    <li>Shows quick previews before the full export</li>
-  </ul>
-
-  <h2>Change one shot, keep the rest</h2>
-  <p>Pick a shot, choose another clip, and only that video is remade.</p>
-  <img src="swap.png" width="1280" height="800" loading="lazy" alt="Swapping one shot in a finished video">
-
-  <h2>Your files stay with you</h2>
-  <p>Songs, clips and finished videos stay on your Mac. This link opens the app running on your own computer, so nothing is uploaded.</p>
-</main>
-<script>
-  // After the first click, this link goes straight to the app in this browser.
-  // Add ?about to the address to see this page again.
-  const button = document.getElementById('open')
-  try {
-    if (localStorage.getItem('opened') && location.search !== '?about') location.replace(button.href)
-    button.addEventListener('click', () => localStorage.setItem('opened', '1'))
-  } catch {}
-</script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%231a1a1d%27/%3E%3Cpath d=%27M8 12v8M13 7v18M18 11v10M23 14v4%27 stroke=%27%23ff7a59%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3C/svg%3E" />
+    <title>BeatCut Studio</title>
+    <script type="module" crossorigin src="/beatcut-studio/assets/index-H0l1Ex9o.js"></script>
+    <link rel="stylesheet" crossorigin href="/beatcut-studio/assets/index-BpWfua-g.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
 </html>

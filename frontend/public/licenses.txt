@@ -1,0 +1,14 @@
+BeatCut Studio uses these open-source projects, unmodified:
+
+React                         MIT         https://github.com/facebook/react
+Lucide icons                  ISC         https://github.com/lucide-icons/lucide
+wavesurfer.js                 BSD-3       https://github.com/katspaugh/wavesurfer.js
+Tailwind CSS                  MIT         https://github.com/tailwindlabs/tailwindcss
+Mediabunny and extensions     MPL-2.0     https://github.com/Vanilagy/mediabunny
+TurboRes                      MPL-2.0     https://github.com/Vanilagy/turbores
+FFmpeg libavcodec (AAC)       LGPL-2.1+   https://ffmpeg.org
+Transformers.js               Apache-2.0  https://github.com/huggingface/transformers.js
+ONNX Runtime                  MIT         https://github.com/microsoft/onnxruntime
+Whisper speech models         MIT         https://github.com/openai/whisper
+
+Beat detection follows the method in librosa (ISC), https://github.com/librosa/librosa

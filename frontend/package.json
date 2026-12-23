@@ -6,10 +6,15 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --mode web && touch ../docs/.nojekyll",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "@mediabunny/aac-encoder": "^1.66.8",
+    "@mediabunny/prores": "^1.66.8",
     "lucide-react": "^1.95.0",
+    "mediabunny": "^1.66.8",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "wavesurfer.js": "^8.1.5"

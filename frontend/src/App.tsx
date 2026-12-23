@@ -14,6 +14,7 @@ import {
   startRender,
   swapShot,
   coverUrl,
+  IN_BROWSER,
   uploadCover,
   uploadSong,
   type Project,
@@ -271,6 +272,15 @@ export default function App() {
                 compact={project !== null}
                 onFiles={([file]) => upload(file)}
               />
+              {IN_BROWSER && (
+                <p className="text-xs text-zinc-400">
+                  Everything stays in this browser on this device. Your songs and clips are never uploaded, so download the
+                  videos you want to keep.{' '}
+                  <a href="licenses.txt" target="_blank" className="underline hover:text-ink">
+                    Open-source credits
+                  </a>
+                </p>
+              )}
             </div>
             <div role="tabpanel" hidden={tab !== 'Lyrics'}>
               {project && trim ? (

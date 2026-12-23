@@ -97,6 +97,7 @@ export default function LyricsTab({ project, trim }: Props) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const stopTimer = useRef(0)
   const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState('Transcribing…')
   const [error, setError] = useState<string | null>(null)
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
@@ -116,6 +117,13 @@ export default function LyricsTab({ project, trim }: Props) {
     },
     [],
   )
+
+  // The browser version downloads its lyrics model the first time, which takes a while.
+  useEffect(() => {
+    const show = (event: Event) => setStep((event as CustomEvent<string>).detail)
+    window.addEventListener('beatcut:lyrics', show)
+    return () => window.removeEventListener('beatcut:lyrics', show)
+  }, [])
 
   /** Play one word from the song, with its times counted from the section start. */
   function play(word: Word) {
@@ -196,7 +204,7 @@ export default function LyricsTab({ project, trim }: Props) {
           ) : (
             <Mic size={16} aria-hidden />
           )}
-          {busy ? 'Transcribing…' : lyrics ? 'Re-transcribe' : 'Transcribe'}
+          {busy ? step : lyrics ? 'Re-transcribe' : 'Transcribe'}
         </button>
         <select
           aria-label="Transcription quality"

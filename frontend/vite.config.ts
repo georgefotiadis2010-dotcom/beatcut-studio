@@ -31,7 +31,10 @@ function phoneLock(key: string): Plugin {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  // `npm run build:web` makes the GitHub Pages version, which runs without the backend.
+  ...(mode === 'web' && { base: '/beatcut-studio/', build: { outDir: '../docs', emptyOutDir: true } }),
+  worker: { format: 'es' },
   plugins: [...(phoneKey ? [phoneLock(phoneKey)] : []), react(), tailwindcss()],
   server: {
     host: phoneKey ? '0.0.0.0' : '127.0.0.1',
@@ -42,4 +45,4 @@ export default defineConfig({
       '/renders': 'http://127.0.0.1:8000',
     },
   },
-})
+}))

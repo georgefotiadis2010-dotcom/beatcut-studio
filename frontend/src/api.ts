@@ -1,4 +1,8 @@
 import type captions from './captions.json'
+import { blobUrl } from './web/blobs'
+
+/** True in the GitHub Pages version, where everything runs inside the browser. */
+export const IN_BROWSER = import.meta.env.MODE === 'web'
 
 export type Section = { label: string; start: number; end: number }
 
@@ -65,6 +69,11 @@ export type Project = {
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (IN_BROWSER) {
+    const { handle } = await import('./web/backend')
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
+    return handle(init?.method ?? 'GET', path, body) as Promise<T>
+  }
   let res: Response
   try {
     res = await fetch(`/api${path}`, init)
@@ -100,7 +109,8 @@ export const renameProject = (id: string, name: string) =>
 export const deleteProject = (id: string) =>
   request<{ deleted: string }>(`/projects/${id}`, { method: 'DELETE' })
 
-export const audioUrl = (id: string) => `/api/projects/${id}/audio`
+export const audioUrl = (id: string) =>
+  IN_BROWSER ? blobUrl(`audio/${id}`) : `/api/projects/${id}/audio`
 export const listProjects = () => request<ProjectSummary[]>('/projects')
 export const getProject = (id: string) => request<Project>(`/projects/${id}`)
 export const saveTrim = (id: string, trim: { start: number; end: number }) =>
@@ -127,7 +137,8 @@ export function uploadCover(id: string, file: File) {
   return request<{ cover: string }>(`/projects/${id}/cover`, { method: 'POST', body })
 }
 // The file name changes with each upload, so the browser never shows an old cover.
-export const coverUrl = (id: string, cover: string) => `/api/projects/${id}/cover?${cover}`
+export const coverUrl = (id: string, cover: string) =>
+  IN_BROWSER ? blobUrl(`cover/${cover}`) : `/api/projects/${id}/cover?${cover}`
 
 export type Clip = {
   id: string
@@ -147,7 +158,7 @@ export type ClipColor =
 /** A named collection of clips from any pack. */
 export type Board = { id: string; name: string; clips: string[] }
 
-export const thumbUrl = (id: string) => `/api/clips/${id}/thumb`
+export const thumbUrl = (id: string) => (IN_BROWSER ? blobUrl(`thumb/${id}`) : `/api/clips/${id}/thumb`)
 export const listBoards = () => request<Board[]>('/boards')
 export const addBoard = (name: string, clips: string[]) => send<Board>('POST', '/boards', { name, clips })
 export const saveBoard = ({ id, name, clips }: Board) => send<Board>('PUT', `/boards/${id}`, { name, clips })
