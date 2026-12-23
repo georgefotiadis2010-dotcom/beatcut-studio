@@ -1,5 +1,6 @@
 #!/bin/zsh
 # Starts the BeatCut Studio backend (:8000) and frontend (:5173). Ctrl+C stops both.
+# ./dev.sh --phone also lets your phone in, on the same Wi-Fi, with a private link.
 set -e
 cd "${0:A:h}"
 
@@ -15,6 +16,20 @@ if [[ ! -x frontend/node_modules/.bin/vite ]]; then
   mkdir -p frontend/node_modules
   xattr -w 'com.apple.fileprovider.ignore#P' 1 frontend/node_modules
   npm --prefix frontend install
+fi
+
+if [[ "$1" == "--phone" ]]; then
+  KEY_FILE="$HOME/.beatcut/phone-key"
+  # Kept between runs, so a link saved on the phone keeps working.
+  [[ -s "$KEY_FILE" ]] || (umask 077; mkdir -p "${KEY_FILE:h}"; openssl rand -hex 12 > "$KEY_FILE")
+  export BEATCUT_PHONE_KEY="$(<"$KEY_FILE")"
+  ADDRESS="$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || true)"
+  if [[ -n "$ADDRESS" ]]; then
+    print "\nOn your phone, open: http://$ADDRESS:5173/?key=$BEATCUT_PHONE_KEY"
+    print "Anyone with this link on your Wi-Fi can use the app, so keep it private.\n"
+  else
+    print "\nThis Mac isn't on Wi-Fi, so your phone can't connect.\n"
+  fi
 fi
 
 trap 'kill $(jobs -p) 2>/dev/null' EXIT INT TERM

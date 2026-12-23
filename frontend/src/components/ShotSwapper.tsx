@@ -38,7 +38,7 @@ export default function ShotSwapper({ projectId, video, disabled, onSeek, onSwap
   const nameOf = (id: string) => clips.find((c) => c.id === id)?.name ?? 'Deleted clip'
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-sm">
+    <aside className="flex w-full shrink-0 md:w-64 flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-3 text-sm">
       <div className="flex items-center justify-between">
         <h2 className="font-medium">Shots in v{video.number}</h2>
         <button aria-label="Close" onClick={onClose} className="rounded p-1 text-zinc-400 hover:text-ink">

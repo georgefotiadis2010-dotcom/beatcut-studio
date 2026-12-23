@@ -31,7 +31,9 @@ import VideoStage from './components/VideoStage'
 import { windowAt, type Trim } from './trim'
 import { useRender } from './useRender'
 
-const TABS = ['Audio', 'Lyrics', 'Footage', 'Style & Hook'] as const
+// Video is only a tab on phones; wider screens always show it.
+const TABS = ['Audio', 'Lyrics', 'Footage', 'Style & Hook', 'Video'] as const
+const isPhone = () => window.matchMedia('(width < 48rem)').matches
 const LAST_PROJECT = 'beatcut.project'
 
 export default function App() {
@@ -80,6 +82,7 @@ export default function App() {
 
   async function generate(draft: boolean) {
     setPreviewing(false)
+    if (isPhone()) setTab('Video')
     // Let a style change that's still saving finish, so the videos include it.
     while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
     await render.run((id) => startRender(id, draft))
@@ -167,8 +170,8 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-panel px-4">
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-panel px-4 py-2">
         <div className="flex items-center gap-2 font-semibold whitespace-nowrap">
           <Scissors size={18} className="text-accent" aria-hidden />
           BeatCut Studio
@@ -176,7 +179,7 @@ export default function App() {
         {projects.length > 0 && (
           <select
             aria-label="Project"
-            className="w-56 truncate rounded-md border border-line bg-bg px-2 py-1.5 text-sm"
+            className="w-40 truncate md:w-56 rounded-md border border-line bg-bg px-2 py-1.5 text-sm"
             value={project?.id ?? ''}
             onChange={(e) => getProject(e.target.value).then(open).catch(fail)}
           >
@@ -219,9 +222,13 @@ export default function App() {
         </button>
       </header>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[340px] shrink-0 flex-col border-r border-line bg-panel">
-          <div role="tablist" className="flex border-b border-line text-sm">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <aside
+          className={`flex min-h-0 flex-col border-line bg-panel md:w-[340px] md:flex-none md:border-r ${
+            tab === 'Video' ? '' : 'flex-1'
+          }`}
+        >
+          <div role="tablist" className="flex shrink-0 overflow-x-auto border-b border-line text-sm">
             {TABS.map((name) => (
               <button
                 key={name}
@@ -231,7 +238,7 @@ export default function App() {
                   setTab(name)
                   setPreviewing(true)
                 }}
-                className={`flex-1 border-b-2 px-2 py-3 whitespace-nowrap ${
+                className={`flex-1 border-b-2 px-2 py-3 whitespace-nowrap ${name === 'Video' ? 'md:hidden' : ''} ${
                   tab === name ? 'border-accent' : 'border-transparent text-zinc-400 hover:text-ink'
                 }`}
               >
@@ -239,7 +246,7 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className={`min-h-0 flex-1 overflow-y-auto p-4 ${tab === 'Video' ? 'hidden md:block' : ''}`}>
             {error && (
               <p role="alert" className="mb-4 rounded-md bg-red-500/15 px-3 py-2 text-sm text-red-300">
                 {error}
@@ -297,7 +304,15 @@ export default function App() {
           </div>
         </aside>
 
-        <main className="flex min-w-0 flex-1 items-center justify-center p-6">
+        <main
+          className={`min-w-0 items-center justify-center p-3 md:flex md:h-auto md:flex-1 md:p-6 ${
+            tab === 'Video'
+              ? 'flex min-h-0 flex-1'
+              : tab === 'Style & Hook'
+                ? 'order-first flex h-[36dvh] shrink-0 md:order-none'
+                : 'hidden'
+          }`}
+        >
           {project && style ? (
             tab === 'Style & Hook' && previewing ? (
               <StylePreview style={style} look={look} hook={[style.hook_text, ...style.more_hooks][hookIndex] ?? ''} bpm={project.bpm} />

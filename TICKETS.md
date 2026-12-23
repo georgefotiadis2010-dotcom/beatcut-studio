@@ -32,7 +32,7 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 ## Housekeeping
 - [x] **25. Rename and delete projects.**
 - [x] **26. Fix word timing by hand.**
-- [ ] **27. Use it from a phone.** Same Wi-Fi only, with a phone-sized layout.
+- [x] **27. Use it from a phone.** Same Wi-Fi only, with a phone-sized layout.
 
 ## Needs a decision
 - **Stock footage search.** Needs an online service, which breaks the "no cloud" rule.

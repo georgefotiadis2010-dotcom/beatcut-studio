@@ -51,8 +51,8 @@ export default function VideoStage({ status, running, error, count, projectName,
   }, [running])
 
   return (
-    <div className="flex h-full w-full gap-6">
-    <div className="flex h-full min-w-0 flex-1 flex-col items-center gap-3">
+    <div className="flex h-full w-full flex-col gap-6 overflow-y-auto md:flex-row md:overflow-visible">
+    <div className="flex h-full min-w-0 shrink-0 flex-col items-center gap-3 md:flex-1 md:shrink">
       <div className="relative aspect-[9/16] min-h-0 max-h-[720px] flex-1 overflow-hidden rounded-xl border border-line bg-black">
         {video ? (
           <>
@@ -111,8 +111,8 @@ export default function VideoStage({ status, running, error, count, projectName,
       )}
 
       {video && (
-        <div className="flex w-full items-center justify-center gap-4">
-          <div className="flex min-w-0 gap-2 overflow-x-auto pb-1">
+        <div className="flex w-full flex-col items-center justify-center gap-3 md:flex-row md:gap-4">
+          <div className="flex max-w-full min-w-0 gap-2 overflow-x-auto pb-1">
           {videos.map((v) => (
             <button
               key={v.number}
@@ -173,7 +173,7 @@ export default function VideoStage({ status, running, error, count, projectName,
             )}
             <button
               onClick={() => onReveal(video.number)}
-              className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink"
+              className="hidden items-center gap-2 text-sm text-zinc-400 hover:text-ink md:flex"
             >
               <FolderOpen size={16} aria-hidden />
               Show in Finder
