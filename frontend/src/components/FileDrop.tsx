@@ -33,7 +33,7 @@ export default function FileDrop({ accept, multiple, label, hint, busy, compact,
         setOver(false)
         choose(e.dataTransfer.files)
       }}
-      className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed px-4 text-sm focus-within:outline-2 focus-within:outline-accent ${
+      className={`relative flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed px-4 text-sm focus-within:outline-2 focus-within:outline-accent ${
         compact ? 'py-3' : 'flex-col py-12'
       } ${over ? 'border-accent bg-accent/10' : 'border-zinc-600 hover:border-zinc-400'}`}
     >

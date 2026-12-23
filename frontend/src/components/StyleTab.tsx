@@ -2,6 +2,7 @@ import { Plus, X } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { CaptionStyle, Style } from '../api'
 import captions from '../captions.json'
+import FileDrop from './FileDrop'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -130,6 +131,8 @@ const LOOKS = Object.entries(captions).map(([value, { label }]) => ({ value: val
 
 type Props = {
   style: Style
+  cover: string | null
+  onCover: (file: File) => void
   onChange: (style: Style) => void
   /** Called with the hook being edited, so the preview can show it. */
   onHookShown: (index: number) => void
@@ -137,7 +140,7 @@ type Props = {
   onLookShown: (look: CaptionStyle) => void
 }
 
-export default function StyleTab({ style, onChange, onHookShown, onLookShown }: Props) {
+export default function StyleTab({ style, cover, onCover, onChange, onHookShown, onLookShown }: Props) {
   const set = (changes: Partial<Style>) => onChange({ ...style, ...changes })
   const hooks = [style.hook_text, ...style.more_hooks]
   const setHooks = ([hook_text, ...more_hooks]: string[]) => set({ hook_text, more_hooks })
@@ -298,6 +301,63 @@ export default function StyleTab({ style, onChange, onHookShown, onLookShown }: 
           unit="%"
           onChange={(dark_overlay) => set({ dark_overlay })}
         />
+        <Slider
+          label="Film grain"
+          value={style.grain}
+          min={0}
+          max={100}
+          unit="%"
+          onChange={(grain) => set({ grain })}
+        />
+        <Toggle
+          label="Vignette"
+          hint="Darkens the corners."
+          checked={style.vignette}
+          onChange={(vignette) => set({ vignette })}
+        />
+        <Toggle
+          label="Widescreen bars"
+          hint="Black strips at the top and bottom."
+          checked={style.bars}
+          onChange={(bars) => set({ bars })}
+        />
+      </Section>
+
+      <Section title="Ending">
+        <Toggle
+          label="End on your cover art"
+          hint="Comes in on a beat, near the end."
+          checked={style.ending}
+          onChange={(ending) => set({ ending })}
+        />
+        {style.ending && (
+          <>
+            {cover && <img src={cover} alt="Cover art" className="mx-auto max-h-32 rounded-md" />}
+            <FileDrop
+              accept="image/*"
+              label={cover ? 'Replace cover art' : 'Add cover art'}
+              busy={null}
+              compact
+              onFiles={([file]) => onCover(file)}
+            />
+            <input
+              aria-label="Text under the cover art"
+              maxLength={60}
+              placeholder="Text under the art, like Out now"
+              value={style.ending_text}
+              onChange={(e) => set({ ending_text: e.target.value })}
+              className="w-full rounded-md border border-line bg-bg px-3 py-2 text-sm placeholder:text-zinc-400"
+            />
+            <Slider
+              label="Length"
+              value={style.ending_seconds}
+              min={2}
+              max={5}
+              unit="s"
+              onChange={(ending_seconds) => set({ ending_seconds })}
+            />
+          </>
+        )}
       </Section>
 
       <Section title="Videos to generate">

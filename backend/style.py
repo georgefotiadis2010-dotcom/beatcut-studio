@@ -29,6 +29,15 @@ class Style(BaseModel):
 
     beat_zoom: bool = True
     dark_overlay: int = Field(15, ge=0, le=50)  # percent
+    bars: bool = False  # black strips, like a widescreen film
+    grain: int = Field(0, ge=0, le=100)  # percent
+    vignette: bool = False
+
+    # Cover art shown for the last few seconds.
+    ending: bool = False
+    ending_text: str = Field("", max_length=60)
+    ending_seconds: int = Field(3, ge=2, le=5)
+
     variant_count: int = Field(3, ge=1, le=50)
 
 

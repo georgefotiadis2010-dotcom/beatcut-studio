@@ -29,6 +29,12 @@ export type Style = {
   safe_zone: boolean
   beat_zoom: boolean
   dark_overlay: number
+  bars: boolean
+  grain: number
+  vignette: boolean
+  ending: boolean
+  ending_text: string
+  ending_seconds: number
   variant_count: number
 }
 
@@ -49,6 +55,7 @@ export type Project = {
   lyrics?: Lyrics
   style: Style
   excluded_clips?: string[]
+  cover?: string
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
@@ -98,6 +105,14 @@ export function uploadSong(file: File) {
   body.append('file', file)
   return request<Project>('/audio/upload', { method: 'POST', body })
 }
+
+export function uploadCover(id: string, file: File) {
+  const body = new FormData()
+  body.append('file', file)
+  return request<{ cover: string }>(`/projects/${id}/cover`, { method: 'POST', body })
+}
+// The file name changes with each upload, so the browser never shows an old cover.
+export const coverUrl = (id: string, cover: string) => `/api/projects/${id}/cover?${cover}`
 
 export type Clip = {
   id: string

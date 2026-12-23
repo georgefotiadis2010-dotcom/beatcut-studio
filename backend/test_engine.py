@@ -92,6 +92,21 @@ def main() -> None:
             expected = np.cumsum(engine.to_frames(plan))[:-1].tolist()
             assert cut_frames(out) == expected, "a cut landed on the wrong frame"
             print(f"render {preset:>7}: all {len(expected)} cuts on the exact frame")
+
+        # Every look at once, ending on the cover art.
+        cover, card = work / "cover.png", work / "card.png"
+        ffmpeg("-f", "lavfi", "-i", "color=white:s=600x600", "-frames:v", "1", cover)
+        engine.make_ending_card(cover, card)
+        starts = engine.ending_start(plan, 3)
+        assert any(abs(TRIM[0] + starts - b) < 1e-6 for b in beats), "the ending is off the beat"
+        engine.generate_ass_subtitles(words, "", "bold", "#ffd400", ass, ending=(starts, 15, "Out now"))
+        engine.render_variant(song, *TRIM, paths, plan, ass, {
+            "seed": 1, "bars": True, "grain": 40, "vignette": True, "ending": (card, starts)}, out)
+        raw = ffmpeg("-i", out, "-vf", "crop=100:100:490:800,scale=1:1", "-pix_fmt", "gray",
+                     "-f", "rawvideo", "-")
+        white = np.where(np.frombuffer(raw, np.uint8) > 225)[0]
+        assert len(raw) == 450 and white[0] == round(starts * 30) and white[-1] == 449, white
+        print("looks and ending: on the exact frame")
     print("OK")
 
 

@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -182,6 +183,40 @@ def set_tempo(project_id: str, tempo: Tempo) -> dict:
 def set_style(project_id: str, style: Style) -> dict:
     require_project(project_id)
     return store.update_project(project_id, {"style": style.model_dump()})["style"]
+
+
+@api.post("/projects/{project_id}/cover")
+def upload_cover(project_id: str, file: UploadFile) -> dict:
+    """Stored as a plain JPEG, which also drops any location data in the photo."""
+    require_project(project_id)
+    name = f"{project_id}-{uuid.uuid4().hex[:6]}.jpg"
+    with tempfile.NamedTemporaryFile(suffix=Path(file.filename or "").suffix) as temp:
+        shutil.copyfileobj(file.file, temp)
+        temp.flush()
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", temp.name, "-frames:v", "1",
+             "-map_metadata", "-1", "-vf", "scale='min(1600,iw)':-2", "-q:v", "2",
+             str(config.COVERS_DIR / name)],
+            capture_output=True,
+        )
+    if result.returncode != 0 or not (config.COVERS_DIR / name).exists():
+        raise HTTPException(422, "This file couldn't be read as an image. Try a JPG or PNG.")
+    remove_cover(project_id)
+    store.update_project(project_id, {"cover": name})
+    return {"cover": name}
+
+
+def remove_cover(project_id: str) -> None:
+    if old := (store.get_project(project_id) or {}).get("cover"):
+        (config.COVERS_DIR / old).unlink(missing_ok=True)
+
+
+@api.get("/projects/{project_id}/cover")
+def get_cover(project_id: str) -> FileResponse:
+    cover = require_project(project_id).get("cover")
+    if not cover or not (config.COVERS_DIR / cover).is_file():
+        raise HTTPException(404, "This project has no cover art.")
+    return FileResponse(config.COVERS_DIR / cover)
 
 
 class TranscribeRequest(BaseModel):

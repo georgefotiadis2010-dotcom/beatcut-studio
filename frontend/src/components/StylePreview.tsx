@@ -7,6 +7,10 @@ const px = (pixels: number) => `${(pixels / 1080) * 100}cqw`
 
 const HOOK_TOP = { top: '13%', 'upper-mid': '27%', center: '43%' }
 
+const GRAIN = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".9"/><feColorMatrix type="saturate" values="0"/></filter><rect width="200" height="200" filter="url(#n)"/></svg>',
+)}")`
+
 const ACTIVE_WORD = 1
 const HOOK_LINE_HEIGHT = 1.366 // Avenir Next's own, which the renderer uses
 
@@ -99,6 +103,18 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
           />
         )}
         <div className="absolute inset-0 bg-black" style={{ opacity: style.dark_overlay / 100 }} />
+        {style.vignette && (
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgb(0_0_0/0.65))]" />
+        )}
+        {style.grain > 0 && (
+          <div className="absolute inset-0 mix-blend-overlay" style={{ background: GRAIN, opacity: style.grain / 100 }} />
+        )}
+        {style.bars && (
+          <>
+            <div className="absolute inset-x-0 top-0 h-[11%] bg-black" />
+            <div className="absolute inset-x-0 bottom-0 h-[11%] bg-black" />
+          </>
+        )}
         {(style.show === 'both' || style.show === 'hook') && hook.trim() && (
           <p
             className="absolute inset-x-[11%] font-bold text-balance break-words whitespace-pre-wrap text-black"

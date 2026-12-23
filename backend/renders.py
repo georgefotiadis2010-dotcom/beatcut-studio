@@ -115,6 +115,8 @@ def start(project: dict) -> dict:
     footage = [c for c in clips.list_clips() if c["id"] not in excluded]
     if not footage:
         raise RenderRefused("Add or select at least one clip in the Footage tab first.")
+    if project["style"]["ending"] and not project.get("cover"):
+        raise RenderRefused("Add your cover art under Ending in the Style tab, or turn the ending off.")
     _check_space(project)
 
     wants_lyrics = project["style"]["show"] in ("both", "lyrics")
@@ -147,6 +149,12 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
         )
         with tempfile.TemporaryDirectory(prefix="beatcut-") as temp:
             captions = Path(temp) / "captions.ass"
+            ending = card = None
+            if style["ending"]:
+                starts = engine.ending_start(plan, style["ending_seconds"])
+                ending = (starts, trim[1] - trim[0], style["ending_text"])
+                card = (Path(temp) / "ending.png", starts)
+                engine.make_ending_card(config.COVERS_DIR / project["cover"], card[0])
             for number in range(1, job["total"] + 1):
                 job.update(current=number, progress=0.0)
                 hook, look = look_for(style, number)
@@ -156,6 +164,7 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
                     words, hook, look, style["accent"], captions,
                     hook_size=style["hook_size"], hook_position=style["hook_position"],
                     safe_zone=style["safe_zone"], text_hex=style["text_color"],
+                    ending=ending,
                 )
                 engine.render_variant(
                     config.AUDIO_DIR / project["audio_file"], *trim,
@@ -165,6 +174,10 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
                         "beat_zoom": style["beat_zoom"],
                         "downbeats": project["downbeats"],
                         "dark_overlay": style["dark_overlay"],
+                        "bars": style["bars"],
+                        "grain": style["grain"],
+                        "vignette": style["vignette"],
+                        "ending": card,
                     },
                     video_file(project["id"], number),
                     on_progress=lambda share: job.update(progress=round(share, 3)),

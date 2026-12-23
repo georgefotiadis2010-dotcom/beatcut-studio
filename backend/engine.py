@@ -18,6 +18,7 @@ WIDTH, HEIGHT, FPS = 1080, 1920, 30
 SIDE_MARGIN = 120  # clears the TikTok and Reels button column
 HOOK_SEC = 3.0
 MIN_CUT_SEC = 0.2
+BAR_SHARE = 0.11  # height of each film bar; keep in step with StylePreview.tsx
 CUTTING_SHARE = 0.4  # roughly how much of a render is spent cutting clips
 
 # Shared with the app's preview. Sizes are in CSS pixels of the 1080-wide video.
@@ -28,6 +29,8 @@ CAPTION_STYLES = json.loads(
     (Path(__file__).parent.parent / "frontend/src/captions.json").read_text()
 )
 HOOK_LINE_HEIGHT = 1.366  # Avenir Next
+COVER_SIZE, COVER_TOP = 800, 440
+ENDING_TEXT_TOP = COVER_TOP + COVER_SIZE + 60
 HOOK_TOP = {"top": 0.13, "upper-mid": 0.27, "center": 0.43}
 
 
@@ -129,8 +132,12 @@ def generate_ass_subtitles(
     hook_position: str = "top",
     safe_zone: bool = True,
     text_hex: str = "#ffffff",
+    ending: tuple[float, float, str] | None = None,
 ) -> None:
-    """Write a 1080x1920 .ass file with word-timed captions and the opening hook."""
+    """Write a 1080x1920 .ass file with word-timed captions and the opening hook.
+
+    `ending` is when the cover art starts and ends, and the text under it.
+    """
     style = CAPTION_STYLES[style_preset]
     accent = _ass_color(accent_hex)
     plain = _ass_color(text_hex)
@@ -148,6 +155,13 @@ def generate_ass_subtitles(
                 f"Dialogue: {layer},{_ass_time(start)},{_ass_time(end)},{name},,0,0,0,,{text}"
             )
 
+    if ending:
+        starts, ends, text = ending
+        # Nothing else is shown over the cover art.
+        words = [{**w, "end": min(w["end"], starts)} for w in words if w["start"] < starts - 0.05]
+        if text.strip():
+            add(1, starts, ends, "Ending", r"{\q0}" + _ass_text(text))
+
     if hook_text.strip():
         # \q0 lets a long hook wrap; captions are already split to fit one line.
         add(1, 0, HOOK_SEC, "Hook", r"{\q0\fad(0,150)}" + _ass_text(hook_text))
@@ -160,7 +174,7 @@ def generate_ass_subtitles(
         if style["upper"]:
             labels = [label.upper() for label in labels]
         next_start = groups[g + 1][0]["start"] if g + 1 < len(groups) else float("inf")
-        group_end = min(group[-1]["end"] + 0.35, next_start)
+        group_end = min(group[-1]["end"] + 0.35, next_start, ending[0] if ending else float("inf"))
 
         # Shrink a single word that's too long for the line.
         width = len(" ".join(labels)) * style["size"] * style["char"]
@@ -259,6 +273,8 @@ def generate_ass_subtitles(
                    bare if effect == "box" else None, style["outline"], style["shadow"], 2, margin_v),
         style_line("Hook", "Avenir Next Bold", hook_size * HOOK_LINE_HEIGHT, "&H00000000",
                    "FFFFFF", 14, 0, 8, hook_top),
+        style_line("Ending", "Avenir Next Bold", 76 * HOOK_LINE_HEIGHT, "&H00FFFFFF",
+                   None, 0, 0, 8, ENDING_TEXT_TOP),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -335,6 +351,27 @@ def _zoom_filter(downbeats: list[float], trim_start: float, trim_end: float) -> 
     )
 
 
+def ending_start(beat_plan: list[float], seconds: float) -> float:
+    """When the cover art comes in: the cut closest to `seconds` before the end."""
+    cuts = np.cumsum(beat_plan)
+    target = cuts[-1] - seconds
+    options = [c for c in cuts[:-1] if cuts[-1] - c >= 1]
+    return float(min(options, key=lambda c: abs(c - target), default=max(0, target)))
+
+
+def make_ending_card(cover: Path, out_png: Path) -> None:
+    """A full-frame card: the cover art over a dark, blurred copy of itself."""
+    _run(
+        ["-i", Path(cover).resolve(), "-filter_complex",
+         f"[0]split[a][b];[a]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+         f"crop={WIDTH}:{HEIGHT},gblur=sigma=60,drawbox=color=black@0.45:t=fill[back];"
+         f"[b]scale={COVER_SIZE}:{COVER_SIZE}:force_original_aspect_ratio=decrease:flags=lanczos[art];"
+         f"[back][art]overlay=(W-w)/2:{COVER_TOP}+({COVER_SIZE}-h)/2",
+         "-frames:v", "1", Path(out_png).resolve()],
+        Path(out_png).resolve().parent,
+    )
+
+
 def render_variant(
     audio_path: Path,
     trim_start: float,
@@ -350,7 +387,8 @@ def render_variant(
     """Render one video, reporting progress from 0 to 1.
 
     Options: `seed` (which edit to make), `beat_zoom`, `downbeats` (song times
-    for the zoom) and `dark_overlay` (percent).
+    for the zoom), `dark_overlay` (percent), `bars`, `grain` (percent),
+    `vignette`, and `ending` (card image and when it starts).
     """
     if not clip_paths:
         raise RenderError("Add some footage first.")
@@ -413,7 +451,21 @@ def render_variant(
             filters.append(_zoom_filter(options.get("downbeats", []), trim_start, trim_end))
         if options.get("dark_overlay"):
             filters.append(f"drawbox=color=black@{options['dark_overlay'] / 100}:t=fill")
-        filters += [
+        if options.get("vignette"):
+            filters.append("vignette=angle=PI/4.5")
+        if options.get("grain"):
+            filters.append(f"noise=c0s={round(options['grain'] * 0.3)}:c0f=t+u")
+        if options.get("bars"):
+            height = round(HEIGHT * BAR_SHARE)
+            filters += [f"drawbox=y={y}:h={height}:color=black:t=fill" for y in (0, HEIGHT - height)]
+        look = ",".join(["[0:v]null", *(f for f in filters if f)])
+        card = []
+        if options.get("ending"):
+            image, starts = options["ending"]
+            card = ["-loop", "1", "-framerate", FPS, "-i", Path(image).resolve()]
+            look += f"[film];[film][2:v]overlay=enable='gte(n,{round(starts * FPS)})'"
+        filters = [
+            look,
             "ass=captions.ass",
             "format=yuv420p",
             # Tag the color format so players don't have to guess it.
@@ -426,11 +478,11 @@ def render_variant(
         try:
             _run(
                 ["-f", "concat", "-i", "list.txt",
-                 "-ss", f"{trim_start:.3f}", "-i", Path(audio_path).resolve(),
-                 "-map", "0:v:0", "-map", "1:a:0",
+                 "-ss", f"{trim_start:.3f}", "-i", Path(audio_path).resolve(), *card,
+                 "-map", "[out]", "-map", "1:a:0",
                  # Phone clips and songs can carry GPS and personal tags.
                  "-map_metadata", "-1", "-map_chapters", "-1",
-                 "-vf", ",".join(f for f in filters if f),
+                 "-filter_complex", ",".join(filters) + "[out]",
                  "-frames:v", sum(frames), "-t", f"{sum(lengths):.3f}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "19",
                  "-maxrate", "16M", "-bufsize", "32M", "-profile:v", "high",

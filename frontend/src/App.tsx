@@ -8,6 +8,8 @@ import {
   saveStyle,
   saveTempo,
   saveTrim,
+  coverUrl,
+  uploadCover,
   uploadSong,
   type Project,
   type ProjectSummary,
@@ -130,7 +132,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen flex-col">
+    <div className="flex h-screen flex-col overflow-hidden">
       <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-panel px-4">
         <div className="flex items-center gap-2 font-semibold whitespace-nowrap">
           <Scissors size={18} className="text-accent" aria-hidden />
@@ -226,7 +228,15 @@ export default function App() {
             </div>
             <div role="tabpanel" hidden={tab !== 'Style & Hook'}>
               {project && style ? (
-                <StyleTab style={style} onHookShown={setHookIndex} onLookShown={setLook} onChange={(next) => changeStyle(project.id, next)} />
+                <StyleTab
+                  cover={project.cover ? coverUrl(project.id, project.cover) : null}
+                  onCover={(file) =>
+                    uploadCover(project.id, file).then(({ cover }) => {
+                      setError(null)
+                      setProject((now) => (now?.id === project.id ? { ...now, cover } : now))
+                    }, fail)
+                  }
+                  style={style} onHookShown={setHookIndex} onLookShown={setLook} onChange={(next) => changeStyle(project.id, next)} />
               ) : (
                 <p className="py-12 text-center text-sm text-zinc-400">Add a song in the Audio tab first.</p>
               )}
