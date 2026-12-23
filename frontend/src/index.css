@@ -1,0 +1,12 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-bg: #0f0f11;
+  --color-panel: #1a1a1d;
+  --color-line: #2a2a2e;
+  --color-ink: #f4f4f5;
+}
+
+body {
+  @apply bg-bg text-ink antialiased;
+}
