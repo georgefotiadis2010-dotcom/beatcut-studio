@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   getProject,
   listProjects,
+  revealRender,
   saveExcludedClips,
   saveStyle,
   saveTempo,
@@ -246,6 +247,8 @@ export default function App() {
                 count={style.variant_count}
                 projectName={project.name}
                 onGenerate={generate}
+                onCancel={render.cancel}
+                onReveal={(number) => revealRender(project.id, number).catch(fail)}
               />
             )
           ) : (

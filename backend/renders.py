@@ -3,7 +3,9 @@
 import logging
 import math
 import random
+import re
 import shutil
+import subprocess
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -14,10 +16,12 @@ import config
 import engine
 import store
 
-MIN_FREE_BYTES = 1_000_000_000
+MIN_FREE_BYTES = 1_000_000_000  # always left for the rest of the Mac
+MAX_BYTES_PER_SEC = 2_000_000  # the video bitrate limit
 
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}  # latest job per project; lost on restart, which is fine
+_cancel = threading.Event()  # only one batch runs at a time
 
 
 class RenderRefused(ValueError):
@@ -26,6 +30,54 @@ class RenderRefused(ValueError):
 
 def video_file(project_id: str, number: int) -> Path:
     return config.RENDERS_DIR / f"{project_id}_v{number}.mp4"
+
+
+def finished(project_id: str) -> dict[int, Path]:
+    """The project's videos by version number, in order."""
+    found = {}
+    for path in config.RENDERS_DIR.glob(f"{project_id}_v*.mp4"):
+        if match := re.fullmatch(r".*_v(\d+)\.mp4", path.name):
+            found[int(match[1])] = path
+    return dict(sorted(found.items()))
+
+
+def remove(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    path.with_suffix(".jpg").unlink(missing_ok=True)
+
+
+def thumbnail(project_id: str, number: int) -> Path | None:
+    """A small still from a finished video, made the first time it's asked for."""
+    video = video_file(project_id, number)
+    if not video.is_file():
+        return None
+    thumb = video.with_suffix(".jpg")
+    if not thumb.is_file() or thumb.stat().st_mtime < video.stat().st_mtime:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", "1", "-i", video,
+             "-frames:v", "1", "-vf", "scale=120:-2", "-q:v", "4", thumb],
+            capture_output=True,
+        )
+    return thumb if thumb.is_file() else None
+
+
+def cancel(project_id: str) -> None:
+    job = _jobs.get(project_id)
+    if job and job["state"] == "running":
+        _cancel.set()
+
+
+def _check_space(project: dict) -> None:
+    count = project["style"]["variant_count"]
+    length = project["trim_end"] - project["trim_start"]
+    replaced = sum(p.stat().st_size for n, p in finished(project["id"]).items() if n <= count)
+    needed = max(0, count * length * MAX_BYTES_PER_SEC - replaced) + MIN_FREE_BYTES
+    free = shutil.disk_usage(config.WORKSPACE_DIR).free
+    if free < needed:
+        raise RenderRefused(
+            f"{count} video{'s' if count > 1 else ''} could need up to {needed / 1e9:.1f} GB of space "
+            f"and your Mac has {free / 1e9:.1f} GB. Make fewer videos or free up some space."
+        )
 
 
 def _caption_words(project: dict) -> list[dict]:
@@ -63,8 +115,7 @@ def start(project: dict) -> dict:
     footage = [c for c in clips.list_clips() if c["id"] not in excluded]
     if not footage:
         raise RenderRefused("Add or select at least one clip in the Footage tab first.")
-    if shutil.disk_usage(config.WORKSPACE_DIR).free < MIN_FREE_BYTES:
-        raise RenderRefused("Your Mac is almost out of space. Free up at least 1 GB, then try again.")
+    _check_space(project)
 
     words = _caption_words(project)
     job = {
@@ -79,6 +130,7 @@ def start(project: dict) -> dict:
         if any(j["state"] == "running" for j in _jobs.values()):
             raise RenderRefused("Videos are already being made. Wait for them to finish.")
         _jobs[project["id"]] = job
+        _cancel.clear()
     threading.Thread(target=_run, args=(project, footage, words, job), daemon=True).start()
     return status(project)
 
@@ -113,11 +165,16 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
                     },
                     video_file(project["id"], number),
                     on_progress=lambda share: job.update(progress=round(share, 3)),
+                    cancelled=_cancel.is_set,
                 )
         # Drop leftovers from an earlier, larger batch.
-        for number in range(job["total"] + 1, 6):
-            video_file(project["id"], number).unlink(missing_ok=True)
+        for number, path in finished(project["id"]).items():
+            if number > job["total"]:
+                remove(path)
         job["state"] = "done"
+    except engine.Cancelled:
+        made = job["current"] - 1
+        job.update(state="cancelled", note=f"Stopped after {made} new video{'' if made == 1 else 's'}.")
     except engine.RenderError as error:
         job.update(state="error", error=str(error))
     except Exception:
@@ -130,16 +187,16 @@ def status(project: dict) -> dict:
         "state": "idle", "current": 0, "total": 0, "progress": 0.0, "error": None, "note": None,
     }
     videos = []
-    for number in range(1, 6):
-        path = video_file(project["id"], number)
-        if path.exists():
-            info = path.stat()
-            made = datetime.fromtimestamp(info.st_mtime, timezone.utc)
-            videos.append({
-                "number": number,
-                # The time in the URL stops the browser showing an older cached version.
-                "url": f"/renders/{path.name}?t={int(info.st_mtime)}",
-                "size": info.st_size,
-                "made_at": made.isoformat(),
-            })
+    for number, path in finished(project["id"]).items():
+        info = path.stat()
+        made = datetime.fromtimestamp(info.st_mtime, timezone.utc)
+        # The time in the URLs stops the browser showing an older cached version.
+        stamp = int(info.st_mtime)
+        videos.append({
+            "number": number,
+            "url": f"/renders/{path.name}?t={stamp}",
+            "thumb": f"/api/render/{project['id']}/{number}/thumb?t={stamp}",
+            "size": info.st_size,
+            "made_at": made.isoformat(),
+        })
     return {**job, "videos": videos}

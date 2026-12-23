@@ -317,6 +317,31 @@ def render_status(project_id: str) -> dict:
     return renders.status(require_project(project_id))
 
 
+@api.post("/render/{project_id}/cancel")
+def cancel_render(project_id: str) -> dict:
+    project = require_project(project_id)
+    renders.cancel(project_id)
+    return renders.status(project)
+
+
+@api.get("/render/{project_id}/{number}/thumb")
+def render_thumbnail(project_id: str, number: int) -> FileResponse:
+    thumb = renders.thumbnail(require_project(project_id)["id"], number)
+    if thumb is None:
+        raise HTTPException(404, "Video not found.")
+    return FileResponse(thumb)
+
+
+@api.post("/render/{project_id}/{number}/reveal")
+def reveal_render(project_id: str, number: int) -> dict:
+    """Show a finished video in Finder."""
+    path = renders.video_file(require_project(project_id)["id"], number)
+    if not path.is_file():
+        raise HTTPException(404, "Video not found.")
+    subprocess.run(["open", "-R", str(path)], check=False)
+    return {"shown": path.name}
+
+
 app.include_router(api)
 # The folder is created at startup, after this line runs.
 app.mount("/renders", StaticFiles(directory=config.RENDERS_DIR, check_dir=False))

@@ -24,7 +24,7 @@ class Style(BaseModel):
 
     beat_zoom: bool = True
     dark_overlay: int = Field(15, ge=0, le=50)  # percent
-    variant_count: Literal[1, 3, 5] = 3
+    variant_count: int = Field(3, ge=1, le=50)
 
 
 def complete(saved: dict) -> dict:

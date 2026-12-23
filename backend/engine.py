@@ -46,6 +46,10 @@ class RenderError(RuntimeError):
     """FFmpeg couldn't produce the video."""
 
 
+class Cancelled(Exception):
+    """The user stopped the render."""
+
+
 # --- Cut planning -----------------------------------------------------------
 
 
@@ -260,7 +264,14 @@ def pick_slices(
     return slices
 
 
-def _run(command: list, cwd: Path, on_frame: Callable[[int], None] | None = None) -> None:
+def _run(
+    command: list,
+    cwd: Path,
+    on_frame: Callable[[int], None] | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
+    if cancelled():
+        raise Cancelled
     with tempfile.TemporaryFile("w+") as errors:
         process = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-nostdin", "-y", "-progress", "pipe:1",
@@ -269,6 +280,9 @@ def _run(command: list, cwd: Path, on_frame: Callable[[int], None] | None = None
         )
         with process:
             for line in process.stdout:
+                if cancelled():
+                    process.kill()
+                    raise Cancelled
                 if on_frame and line.startswith("frame="):
                     on_frame(int(line.removeprefix("frame=")))
         if process.returncode != 0:
@@ -298,6 +312,7 @@ def render_variant(
     options: dict,
     out_mp4: Path,
     on_progress: Callable[[float], None] = lambda share: None,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> None:
     """Render one video, reporting progress from 0 to 1.
 
@@ -341,6 +356,7 @@ def render_variant(
                  "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12",
                  "-video_track_timescale", "15360", f"{index:04}.mp4"],
                 work,
+                cancelled=cancelled,
             )
 
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -389,6 +405,7 @@ def render_variant(
                  "-movflags", "+faststart", partial],
                 work,
                 lambda n: on_progress(CUTTING_SHARE + (1 - CUTTING_SHARE) * min(1, n / sum(frames))),
+                cancelled,
             )
             partial.replace(out_mp4)
         finally:

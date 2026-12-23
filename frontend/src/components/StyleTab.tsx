@@ -286,11 +286,7 @@ export default function StyleTab({ style, onChange, onHookShown, onLookShown }: 
         <Choice
           label="Videos to generate"
           value={style.variant_count}
-          options={[
-            { value: 1, label: '1' },
-            { value: 3, label: '3' },
-            { value: 5, label: '5' },
-          ]}
+          options={[1, 3, 5, 10, 25, 50].map((n) => ({ value: n, label: String(n) }))}
           onChange={(variant_count) => set({ variant_count })}
         />
       </Section>

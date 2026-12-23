@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { getRender, startRender, type RenderStatus } from './api'
+import { cancelRender, getRender, startRender, type RenderStatus } from './api'
 
 const POLL_MS = 700
 
@@ -52,5 +52,9 @@ export function useRender(projectId: string | null) {
     }
   }, [projectId])
 
-  return { status, running, error: error ?? status?.error ?? null, generate }
+  const cancel = useCallback(() => {
+    if (projectId) cancelRender(projectId).catch((e: Error) => setError(e.message))
+  }, [projectId])
+
+  return { status, running, cancel, error: error ?? status?.error ?? null, generate }
 }

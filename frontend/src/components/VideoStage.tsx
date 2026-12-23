@@ -1,4 +1,4 @@
-import { Clapperboard, Download } from 'lucide-react'
+import { Clapperboard, Download, FolderOpen } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { RenderStatus } from '../api'
 
@@ -21,9 +21,11 @@ type Props = {
   count: number
   projectName: string
   onGenerate: () => void
+  onCancel: () => void
+  onReveal: (number: number) => void
 }
 
-export default function VideoStage({ status, running, error, count, projectName, onGenerate }: Props) {
+export default function VideoStage({ status, running, error, count, projectName, onGenerate, onCancel, onReveal }: Props) {
   const [selected, setSelected] = useState(1)
   const [showZones, setShowZones] = useState(false)
   const videos = status?.videos ?? []
@@ -74,6 +76,9 @@ export default function VideoStage({ status, running, error, count, projectName,
           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
             <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
           </div>
+          <button onClick={onCancel} className="mt-2 text-sm text-zinc-400 underline hover:text-ink">
+            Stop and keep the finished ones
+          </button>
         </div>
       )}
       {error && (
@@ -81,27 +86,29 @@ export default function VideoStage({ status, running, error, count, projectName,
           {error}
         </p>
       )}
-      {!running && status?.state === 'done' && status.note && (
+      {!running && (status?.state === 'done' || status?.state === 'cancelled') && status.note && (
         <p className="max-w-sm text-center text-sm text-amber-200">{status.note}</p>
       )}
 
       {video && (
-        <div className="flex flex-wrap items-center justify-center gap-3">
+        <div className="flex w-full items-center justify-center gap-4">
+          <div className="flex min-w-0 gap-2 overflow-x-auto pb-1">
           {videos.map((v) => (
             <button
               key={v.number}
               aria-pressed={v === video}
               aria-label={`Show version ${v.number}`}
               onClick={() => setSelected(v.number)}
-              className={`relative h-20 w-[45px] overflow-hidden rounded-md border-2 ${
+              className={`relative h-20 w-[45px] shrink-0 overflow-hidden rounded-md border-2 ${
                 v === video ? 'border-accent' : 'border-line'
               }`}
             >
-              <video src={`${v.url}#t=1`} preload="metadata" muted tabIndex={-1} className="size-full object-cover" />
+              <img src={v.thumb} alt="" loading="lazy" className="size-full object-cover" />
               <span className="absolute inset-x-0 bottom-0 bg-black/70 text-xs">v{v.number}</span>
             </button>
           ))}
-          <div className="space-y-2">
+          </div>
+          <div className="shrink-0 space-y-2">
             <a
               href={video.url}
               download={`${projectName} v${video.number}.mp4`}
@@ -110,6 +117,13 @@ export default function VideoStage({ status, running, error, count, projectName,
               <Download size={16} aria-hidden />
               Download v{video.number} ({Math.round(video.size / 1e6)} MB)
             </a>
+            <button
+              onClick={() => onReveal(video.number)}
+              className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink"
+            >
+              <FolderOpen size={16} aria-hidden />
+              Show in Finder
+            </button>
             <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-400">
               <input
                 type="checkbox"

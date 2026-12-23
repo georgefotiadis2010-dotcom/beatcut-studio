@@ -25,7 +25,7 @@ export type Style = {
   safe_zone: boolean
   beat_zoom: boolean
   dark_overlay: number
-  variant_count: 1 | 3 | 5
+  variant_count: number
 }
 
 export type WhisperModel = 'base' | 'small'
@@ -125,15 +125,18 @@ export const saveExcludedClips = (id: string, excluded: string[]) =>
   send<{ excluded: string[] }>('PUT', `/projects/${id}/clips`, { excluded })
 
 export type RenderStatus = {
-  state: 'idle' | 'running' | 'done' | 'error'
+  state: 'idle' | 'running' | 'done' | 'cancelled' | 'error'
   current: number
   total: number
   /** Progress of the current video, from 0 to 1. */
   progress: number
   error: string | null
   note: string | null
-  videos: { number: number; url: string; size: number; made_at: string }[]
+  videos: { number: number; url: string; thumb: string; size: number; made_at: string }[]
 }
 
 export const getRender = (id: string) => request<RenderStatus>(`/render/${id}`)
+export const cancelRender = (id: string) => send<RenderStatus>('POST', `/render/${id}/cancel`, {})
+export const revealRender = (id: string, number: number) =>
+  send<{ shown: string }>('POST', `/render/${id}/${number}/reveal`, {})
 export const startRender = (id: string) => send<RenderStatus>('POST', '/render', { project_id: id })
