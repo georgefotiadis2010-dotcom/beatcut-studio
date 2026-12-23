@@ -32,7 +32,15 @@ if [[ "$1" == "--phone" ]]; then
   fi
 fi
 
-trap 'kill $(jobs -p) 2>/dev/null' EXIT INT TERM
+# The installed copy uses the same port and files, so pause it while this runs.
+AGENT="$HOME/Library/LaunchAgents/studio.beatcut.plist"
+if launchctl print "gui/$UID/studio.beatcut" >/dev/null 2>&1; then
+  launchctl bootout "gui/$UID/studio.beatcut"
+  trap 'kill $(jobs -p) 2>/dev/null; wait; launchctl bootstrap "gui/$UID" "$AGENT"' EXIT
+else
+  trap 'kill $(jobs -p) 2>/dev/null' EXIT
+fi
+trap 'exit 130' INT TERM
 "$VENV/bin/uvicorn" main:app --app-dir backend --reload --reload-dir backend --host 127.0.0.1 --port 8000 &
 npm --prefix frontend run dev &
 wait

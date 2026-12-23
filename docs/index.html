@@ -15,6 +15,9 @@
   .name { color: #ff7a59; font-weight: 600 }
   img { width: 100%; height: auto; border: 1px solid #2a2a2e; border-radius: 12px; margin-top: 16px }
   a { color: #ff7a59 }
+  .open { display: inline-block; margin: 8px 0 4px; padding: 14px 28px; border-radius: 8px; background: #ff7a59; color: #0f0f11; font-weight: 600; text-decoration: none }
+  .open:hover { filter: brightness(1.1) }
+  small { display: block; color: #a1a1aa }
 </style>
 </head>
 <body>
@@ -22,6 +25,8 @@
   <p class="name">BeatCut Studio</p>
   <h1>One song in. A batch of videos out.</h1>
   <p>BeatCut Studio cuts your footage to the beat, adds your lyrics and hook, and makes vertical videos for TikTok, Reels and Shorts. It runs on your Mac, with no watermark and no subscription.</p>
+  <a class="open" id="open" href="http://127.0.0.1:8000/">Open BeatCut Studio</a>
+  <small>Works on a Mac with BeatCut installed.</small>
   <img src="style.png" width="1280" height="800" alt="The style tab, with templates, hooks and a live caption preview">
 
   <h2>What it does</h2>
@@ -38,7 +43,16 @@
   <img src="swap.png" width="1280" height="800" loading="lazy" alt="Swapping one shot in a finished video">
 
   <h2>Your files stay with you</h2>
-  <p>Songs, clips and finished videos stay on your Mac. This page is only an introduction; the app itself doesn't run in the browser on its own.</p>
+  <p>Songs, clips and finished videos stay on your Mac. This link opens the app running on your own computer, so nothing is uploaded.</p>
 </main>
+<script>
+  // After the first click, this link goes straight to the app in this browser.
+  // Add ?about to the address to see this page again.
+  const button = document.getElementById('open')
+  try {
+    if (localStorage.getItem('opened') && location.search !== '?about') location.replace(button.href)
+    button.addEventListener('click', () => localStorage.setItem('opened', '1'))
+  } catch {}
+</script>
 </body>
 </html>

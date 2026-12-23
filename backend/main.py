@@ -11,7 +11,9 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
 import analysis
@@ -37,6 +39,19 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="BeatCut Studio", lifespan=lifespan)
+# The app is always running, so make sure other websites can't use it:
+# they may link to it, but not send it changes or pose as this address.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+@app.middleware("http")
+async def block_other_sites(request, call_next):
+    site = request.headers.get("sec-fetch-site")
+    if request.method not in ("GET", "HEAD") and site in ("cross-site", "same-site"):
+        return JSONResponse({"detail": "Requests from other websites aren't allowed."}, 403)
+    return await call_next(request)
+
+
 api = APIRouter(prefix="/api")
 
 
@@ -508,3 +523,5 @@ def reveal_render(project_id: str, number: int) -> dict:
 app.include_router(api)
 # The folder is created at startup, after this line runs.
 app.mount("/renders", StaticFiles(directory=config.RENDERS_DIR, check_dir=False))
+# The built interface, so the whole app is at one address. Goes last: it catches everything else.
+app.mount("/", StaticFiles(directory=config.ROOT_DIR / "frontend/dist", html=True, check_dir=False))
