@@ -8,11 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, FastAPI, HTTPException, UploadFile
+from fastapi import APIRouter, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import analysis
+import clips
 import config
 import lyrics
 import store
@@ -221,6 +222,55 @@ def save_lyrics(request: SaveLyricsRequest) -> dict:
     }
     store.update_project(request.project_id, {"lyrics": saved})
     return saved
+
+
+
+@api.post("/clips/upload")
+def upload_clips(files: list[UploadFile], pack_tag: str = Form(clips.DEFAULT_TAG)) -> dict:
+    """Add several clips; a bad file is reported without rejecting the others."""
+    added, errors = [], []
+    for file in files:
+        name = Path(file.filename or "").name
+        extension = Path(name).suffix.lower()
+        if extension not in clips.VIDEO_EXTENSIONS:
+            errors.append({"name": name, "detail": "Only .mp4 and .mov files work here."})
+            continue
+        clip_id = uuid.uuid4().hex[:12]
+        path = config.CLIPS_DIR / f"{clip_id}{extension}"
+        try:
+            with path.open("wb") as out:
+                shutil.copyfileobj(file.file, out)
+            added.append(clips.add_clip(clip_id, path, name, pack_tag, "upload"))
+        except clips.ClipError as error:
+            path.unlink(missing_ok=True)
+            errors.append({"name": name, "detail": str(error)})
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+    return {"clips": added, "errors": errors}
+
+
+@api.get("/clips/list")
+def list_clips() -> list[dict]:
+    return clips.list_clips()
+
+
+def require_clip(clip_id: str) -> dict:
+    clip = store.get_clip(clip_id)
+    if clip is None:
+        raise HTTPException(404, "Clip not found.")
+    return clip
+
+
+@api.get("/clips/{clip_id}/thumb")
+def get_thumbnail(clip_id: str) -> FileResponse:
+    return FileResponse(clips.thumb_path(require_clip(clip_id)["id"]))
+
+
+@api.delete("/clips/{clip_id}")
+def delete_clip(clip_id: str) -> dict:
+    clips.remove_clip(require_clip(clip_id))
+    return {"deleted": clip_id}
 
 
 app.include_router(api)

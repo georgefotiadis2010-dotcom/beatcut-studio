@@ -1,11 +1,25 @@
 import { LoaderCircle, Upload } from 'lucide-react'
 import { useState } from 'react'
 
-type Props = { busy: boolean; compact: boolean; onFile: (file: File) => void }
+type Props = {
+  accept: string
+  multiple?: boolean
+  label: string
+  hint?: string
+  /** Shown instead of the label while files are being processed. */
+  busy: string | null
+  compact: boolean
+  onFiles: (files: File[]) => void
+}
 
-export default function SongDrop({ busy, compact, onFile }: Props) {
+export default function FileDrop({ accept, multiple, label, hint, busy, compact, onFiles }: Props) {
   const [over, setOver] = useState(false)
   const Icon = busy ? LoaderCircle : Upload
+
+  function choose(list: FileList | null) {
+    const files = [...(list ?? [])]
+    if (files.length && !busy) onFiles(multiple ? files : files.slice(0, 1))
+  }
 
   return (
     <label
@@ -17,25 +31,24 @@ export default function SongDrop({ busy, compact, onFile }: Props) {
       onDrop={(e) => {
         e.preventDefault()
         setOver(false)
-        const file = e.dataTransfer.files[0]
-        if (file && !busy) onFile(file)
+        choose(e.dataTransfer.files)
       }}
       className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed px-4 text-sm focus-within:outline-2 focus-within:outline-accent ${
         compact ? 'py-3' : 'flex-col py-12'
       } ${over ? 'border-accent bg-accent/10' : 'border-zinc-600 hover:border-zinc-400'}`}
     >
       <Icon size={compact ? 16 : 22} className={busy ? 'animate-spin' : ''} aria-hidden />
-      <span>{busy ? 'Finding the beat…' : compact ? 'Drop another song' : 'Drop a song or click to browse'}</span>
-      {!compact && !busy && <span className="text-xs text-zinc-400">MP3, WAV or M4A</span>}
+      <span>{busy ?? label}</span>
+      {hint && !compact && !busy && <span className="text-xs text-zinc-400">{hint}</span>}
       <input
         type="file"
-        accept=".mp3,.wav,.m4a"
-        disabled={busy}
+        accept={accept}
+        multiple={multiple}
+        disabled={busy !== null}
         className="sr-only"
         onChange={(e) => {
-          const file = e.target.files?.[0]
+          choose(e.target.files)
           e.target.value = ''
-          if (file) onFile(file)
         }}
       />
     </label>

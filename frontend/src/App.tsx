@@ -9,8 +9,9 @@ import {
   type Project,
   type ProjectSummary,
 } from './api'
+import FileDrop from './components/FileDrop'
+import FootageTab from './components/FootageTab'
 import LyricsTab from './components/LyricsTab'
-import SongDrop from './components/SongDrop'
 import TrimEditor from './components/TrimEditor'
 import { windowAt, type Trim } from './trim'
 
@@ -144,7 +145,14 @@ export default function App() {
                   onTempo={changeTempo}
                 />
               )}
-              <SongDrop busy={uploading} compact={project !== null} onFile={upload} />
+              <FileDrop
+                accept=".mp3,.wav,.m4a"
+                label={project ? 'Drop another song' : 'Drop a song or click to browse'}
+                hint="MP3, WAV or M4A"
+                busy={uploading ? 'Finding the beat…' : null}
+                compact={project !== null}
+                onFiles={([file]) => upload(file)}
+              />
             </div>
             <div role="tabpanel" hidden={tab !== 'Lyrics'}>
               {project && trim ? (
@@ -153,7 +161,10 @@ export default function App() {
                 <p className="py-12 text-center text-sm text-zinc-400">Add a song in the Audio tab first.</p>
               )}
             </div>
-            {(tab === 'Footage' || tab === 'Style & Hook') && (
+            <div role="tabpanel" hidden={tab !== 'Footage'}>
+              <FootageTab active={tab === 'Footage'} />
+            </div>
+            {tab === 'Style & Hook' && (
               <p role="tabpanel" className="py-12 text-center text-sm text-zinc-400">
                 {tab} isn't built yet.
               </p>

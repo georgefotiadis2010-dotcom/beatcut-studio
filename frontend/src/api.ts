@@ -71,3 +71,29 @@ export function uploadSong(file: File) {
   body.append('file', file)
   return request<Project>('/audio/upload', { method: 'POST', body })
 }
+
+export type Clip = {
+  id: string
+  name: string
+  pack_tag: string
+  source: 'upload' | 'pack'
+  duration: number
+  width: number
+  height: number
+  fps: number
+}
+
+export const thumbUrl = (id: string) => `/api/clips/${id}/thumb`
+export const listClips = () => request<Clip[]>('/clips/list')
+export const deleteClip = (id: string) =>
+  request<{ deleted: string }>(`/clips/${id}`, { method: 'DELETE' })
+
+export function uploadClips(files: File[], packTag: string) {
+  const body = new FormData()
+  files.forEach((file) => body.append('files', file))
+  body.append('pack_tag', packTag)
+  return request<{ clips: Clip[]; errors: { name: string; detail: string }[] }>('/clips/upload', {
+    method: 'POST',
+    body,
+  })
+}
