@@ -6,18 +6,19 @@ const px = (pixels: number) => `${(pixels / 1080) * 100}cqw`
 
 const HOOK_TOP = { top: '13%', 'upper-mid': '27%', center: '43%' }
 
+// Keep in step with CAPTION_STYLES in backend/engine.py.
 // `bottom` is the distance from the bottom of the frame, with and without the safe zone.
 const CAPTIONS = {
-  bold: { size: 92, weight: 800, bottom: ['32%', '16%'], words: ['YOUR', 'LYRICS', 'HERE'] },
-  minimal: { size: 60, weight: 500, bottom: ['32%', '16%'], words: ['your', 'lyrics', 'here'] },
-  karaoke: { size: 64, weight: 700, bottom: ['25%', '8%'], words: ['Your', 'lyrics', 'fill', 'as', 'sung'] },
+  bold: { font: '"Avenir Next Condensed"', size: 118, weight: 900, outline: 7, bottom: ['32%', '16%'], words: ['THIS', 'IS', 'IT'] },
+  minimal: { font: '"Avenir Next"', size: 72, weight: 600, outline: 2, bottom: ['32%', '16%'], words: ['words', 'appear', 'as', 'sung'] },
+  karaoke: { font: '"Avenir Next"', size: 64, weight: 700, outline: 4, bottom: ['25%', '8%'], words: ['Your', 'lyrics', 'fill', 'as', 'sung'] },
 }
 const ACTIVE_WORD = 1
+const LINE_HEIGHT = 1.366 // matches how the renderer spaces Avenir Next
 
 export default function StylePreview({ style, bpm }: { style: Style; bpm: number }) {
   const [thumb, setThumb] = useState<string | null>(null)
   const caption = CAPTIONS[style.caption_style]
-  const shadow = `0 ${px(4)} ${px(14)} rgb(0 0 0 / 0.8)`
 
   useEffect(() => {
     let current = true
@@ -38,8 +39,8 @@ export default function StylePreview({ style, bpm }: { style: Style; bpm: number
   return (
     <figure className="flex h-full max-h-[720px] flex-col items-center gap-2">
       <div
-        className="@container relative aspect-[9/16] min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-zinc-700 text-center leading-tight text-white"
-        style={{ fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif' }}
+        className="@container relative aspect-[9/16] min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-zinc-700 text-center text-white"
+        style={{ lineHeight: LINE_HEIGHT }}
       >
         {thumb && (
           <img
@@ -52,23 +53,37 @@ export default function StylePreview({ style, bpm }: { style: Style; bpm: number
         <div className="absolute inset-0 bg-black" style={{ opacity: style.dark_overlay / 100 }} />
         {style.hook_text.trim() && (
           <p
-            className="absolute inset-x-[11%] font-bold break-words whitespace-pre-wrap"
-            style={{ top: HOOK_TOP[style.hook_position], fontSize: px(style.hook_size), textShadow: shadow }}
+            className="absolute inset-x-[11%] font-bold text-balance break-words whitespace-pre-wrap text-black"
+            style={{
+              top: HOOK_TOP[style.hook_position],
+              fontFamily: '"Avenir Next", sans-serif',
+              fontSize: px(style.hook_size),
+            }}
           >
-            {style.hook_text.trim()}
+            <span className="bg-white box-decoration-clone" style={{ padding: `0 ${px(14)}` }}>
+              {style.hook_text.trim()}
+            </span>
           </p>
         )}
         <p
-          className="absolute inset-x-[11%]"
+          className="absolute inset-x-0 whitespace-nowrap"
           style={{
             bottom: caption.bottom[style.safe_zone ? 0 : 1],
             fontSize: px(caption.size),
+            fontFamily: `${caption.font}, sans-serif`,
             fontWeight: caption.weight,
-            textShadow: shadow,
+            WebkitTextStroke: `${px(caption.outline * 2)} black`,
+            paintOrder: 'stroke fill',
           }}
         >
           {caption.words.map((word, i) => (
-            <span key={word} style={{ color: colorOf(i) }}>
+            <span
+              key={word}
+              style={{
+                color: colorOf(i),
+                visibility: style.caption_style === 'minimal' && i > ACTIVE_WORD ? 'hidden' : undefined,
+              }}
+            >
               {word}{' '}
             </span>
           ))}

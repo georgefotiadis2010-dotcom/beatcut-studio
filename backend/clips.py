@@ -14,6 +14,7 @@ import store
 
 VIDEO_EXTENSIONS = {".mp4", ".mov"}
 DEFAULT_TAG = "my-footage"
+HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}  # HLG (iPhone) and PQ
 
 _scan_lock = threading.Lock()
 
@@ -64,6 +65,7 @@ def probe(path: Path) -> dict:
         "width": width,
         "height": height,
         "fps": round(fps, 2),
+        "hdr": stream.get("color_transfer") in HDR_TRANSFERS,
     }
 
 
