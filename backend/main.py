@@ -19,7 +19,7 @@ import config
 import lyrics
 import renders
 import store
-from style import Style
+from style import Style, complete
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
 
@@ -129,8 +129,7 @@ def require_project(project_id: str) -> dict:
     project = store.get_project(project_id)
     if project is None:
         raise HTTPException(404, "Project not found.")
-    # Fill in settings added since the project was saved.
-    project["style"] = {**Style().model_dump(), **project.get("style", {})}
+    project["style"] = complete(project.get("style", {}))
     return project
 
 

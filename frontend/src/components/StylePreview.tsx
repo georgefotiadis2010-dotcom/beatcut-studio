@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listClips, thumbUrl, type Style } from '../api'
+import { listClips, thumbUrl, type CaptionStyle, type Style } from '../api'
 
 /** Convert pixels in the 1080-wide video to this preview's size. */
 const px = (pixels: number) => `${(pixels / 1080) * 100}cqw`
@@ -16,9 +16,11 @@ const CAPTIONS = {
 const ACTIVE_WORD = 1
 const LINE_HEIGHT = 1.366 // matches how the renderer spaces Avenir Next
 
-export default function StylePreview({ style, hook, bpm }: { style: Style; hook: string; bpm: number }) {
+type Props = { style: Style; look: CaptionStyle; hook: string; bpm: number }
+
+export default function StylePreview({ style, look, hook, bpm }: Props) {
   const [thumb, setThumb] = useState<string | null>(null)
-  const caption = CAPTIONS[style.caption_style]
+  const caption = CAPTIONS[look]
 
   useEffect(() => {
     let current = true
@@ -32,7 +34,7 @@ export default function StylePreview({ style, hook, bpm }: { style: Style; hook:
   }, [])
 
   const colorOf = (word: number) => {
-    const lit = style.caption_style === 'karaoke' ? word <= ACTIVE_WORD : word === ACTIVE_WORD
+    const lit = look === 'karaoke' ? word <= ACTIVE_WORD : word === ACTIVE_WORD
     return lit ? style.accent : '#ffffff'
   }
 
@@ -81,7 +83,7 @@ export default function StylePreview({ style, hook, bpm }: { style: Style; hook:
               key={word}
               style={{
                 color: colorOf(i),
-                visibility: style.caption_style === 'minimal' && i > ACTIVE_WORD ? 'hidden' : undefined,
+                visibility: look === 'minimal' && i > ACTIVE_WORD ? 'hidden' : undefined,
               }}
             >
               {word}{' '}

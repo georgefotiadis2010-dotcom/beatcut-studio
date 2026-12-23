@@ -1,6 +1,6 @@
 import { Plus, X } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import type { Style } from '../api'
+import type { CaptionStyle, Style } from '../api'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -123,17 +123,34 @@ function AccentPicker({ value, onChange }: { value: string; onChange: (hex: stri
 
 const MAX_HOOKS = 5
 
+const LOOKS: { value: CaptionStyle; label: string }[] = [
+  { value: 'bold', label: 'Bold' },
+  { value: 'minimal', label: 'Minimal' },
+  { value: 'karaoke', label: 'Karaoke' },
+]
+
 type Props = {
   style: Style
   onChange: (style: Style) => void
   /** Called with the hook being edited, so the preview can show it. */
   onHookShown: (index: number) => void
+  /** Called with the caption style just clicked, so the preview can show it. */
+  onLookShown: (look: CaptionStyle) => void
 }
 
-export default function StyleTab({ style, onChange, onHookShown }: Props) {
+export default function StyleTab({ style, onChange, onHookShown, onLookShown }: Props) {
   const set = (changes: Partial<Style>) => onChange({ ...style, ...changes })
   const hooks = [style.hook_text, ...style.more_hooks]
   const setHooks = ([hook_text, ...more_hooks]: string[]) => set({ hook_text, more_hooks })
+  const looks = style.caption_styles
+
+  function toggleLook(look: CaptionStyle) {
+    const next = looks.includes(look) ? looks.filter((l) => l !== look) : [...looks, look]
+    if (next.length === 0) return onLookShown(look) // one always stays on
+    set({ caption_styles: next })
+    onLookShown(next.includes(look) ? look : next[0])
+  }
+
   const usedHooks = hooks.filter((h) => h.trim()).length
 
   return (
@@ -222,16 +239,23 @@ export default function StyleTab({ style, onChange, onHookShown }: Props) {
       </Section>
 
       <Section title="Captions">
-        <Choice
-          label="Caption style"
-          value={style.caption_style}
-          options={[
-            { value: 'bold', label: 'Bold' },
-            { value: 'minimal', label: 'Minimal' },
-            { value: 'karaoke', label: 'Karaoke' },
-          ]}
-          onChange={(caption_style) => set({ caption_style })}
-        />
+        <div role="group" aria-label="Caption styles" className="grid grid-cols-3 gap-2">
+          {LOOKS.map(({ value, label }) => (
+            <button
+              key={value}
+              aria-pressed={looks.includes(value)}
+              onClick={() => toggleLook(value)}
+              className={`rounded-md border px-2 py-2 text-sm whitespace-nowrap ${
+                looks.includes(value) ? 'border-accent text-accent' : 'border-line hover:bg-white/5'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-zinc-400">
+          {looks.length > 1 ? 'Your videos take turns through these styles.' : 'Pick more than one to mix styles across your videos.'}
+        </p>
         <AccentPicker value={style.accent} onChange={(accent) => set({ accent })} />
         <Toggle
           label="Keep in safe zone"

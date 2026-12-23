@@ -1,6 +1,7 @@
 """Background generation of a project's video variants, one batch at a time."""
 
 import logging
+import math
 import random
 import shutil
 import tempfile
@@ -42,10 +43,17 @@ def _caption_words(project: dict) -> list[dict]:
     return words
 
 
-def hook_for(style: dict, number: int) -> str:
-    """The hook for one version. Versions take turns through the hooks that aren't blank."""
-    hooks = [h for h in [style["hook_text"], *style.get("more_hooks", [])] if h.strip()]
-    return hooks[(number - 1) % len(hooks)] if hooks else ""
+def look_for(style: dict, number: int) -> tuple[str, str]:
+    """The hook and caption style for one version.
+
+    Both take turns. Each time the pairs would start repeating, the styles shift
+    by one, so every hook meets every style if there are enough versions.
+    """
+    hooks = [h for h in [style["hook_text"], *style["more_hooks"]] if h.strip()] or [""]
+    looks = style["caption_styles"]
+    turn = number - 1
+    shift = turn // math.lcm(len(hooks), len(looks))
+    return hooks[turn % len(hooks)], looks[(turn + shift) % len(looks)]
 
 
 def start(project: dict) -> dict:
@@ -88,8 +96,9 @@ def _run(project: dict, footage: list[dict], words: list[dict], job: dict) -> No
             captions = Path(temp) / "captions.ass"
             for number in range(1, job["total"] + 1):
                 job.update(current=number, progress=0.0)
+                hook, look = look_for(style, number)
                 engine.generate_ass_subtitles(
-                    words, hook_for(style, number), style["caption_style"], style["accent"], captions,
+                    words, hook, look, style["accent"], captions,
                     hook_size=style["hook_size"], hook_position=style["hook_position"],
                     safe_zone=style["safe_zone"],
                 )

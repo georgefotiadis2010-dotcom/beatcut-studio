@@ -10,6 +10,8 @@ export type Lyrics = {
   edited: boolean
 }
 
+export type CaptionStyle = 'bold' | 'minimal' | 'karaoke'
+
 export type Style = {
   cut_density: '1' | '2' | '4' | 'dynamic'
   hook_text: string
@@ -17,7 +19,8 @@ export type Style = {
   more_hooks: string[]
   hook_size: number
   hook_position: 'top' | 'upper-mid' | 'center'
-  caption_style: 'bold' | 'minimal' | 'karaoke'
+  /** Versions take turns through these. */
+  caption_styles: CaptionStyle[]
   accent: string
   safe_zone: boolean
   beat_zoom: boolean

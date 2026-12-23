@@ -7,7 +7,7 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 
 ## Versions that differ
 - [x] **9. A hook per version.** Up to 5 hooks; each version uses the next one.
-- [ ] **10. Mixed caption styles.** Tick several styles and they rotate across versions.
+- [x] **10. Mixed caption styles.** Tick several styles and they rotate across versions.
 - [ ] **11. Bigger batches.** Up to 50 versions, with a disk space check and a cancel button.
 
 ## Text and look

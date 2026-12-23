@@ -5,6 +5,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 
+CaptionStyle = Literal["bold", "minimal", "karaoke"]
+
+
 class Style(BaseModel):
     cut_density: Literal["1", "2", "4", "dynamic"] = "2"  # beats per cut
 
@@ -14,10 +17,20 @@ class Style(BaseModel):
     hook_size: int = Field(84, ge=48, le=140)  # pixels in the 1080x1920 video
     hook_position: Literal["top", "upper-mid", "center"] = "top"
 
-    caption_style: Literal["bold", "minimal", "karaoke"] = "bold"
+    # Versions take turns through these.
+    caption_styles: list[CaptionStyle] = Field(["bold"], min_length=1)
     accent: str = Field("#ffd400", pattern=r"^#[0-9a-fA-F]{6}$")
     safe_zone: bool = True
 
     beat_zoom: bool = True
     dark_overlay: int = Field(15, ge=0, le=50)  # percent
     variant_count: Literal[1, 3, 5] = 3
+
+
+def complete(saved: dict) -> dict:
+    """Saved settings with anything added since filled in."""
+    saved = dict(saved)
+    if "caption_style" in saved:  # from when a project had just one
+        saved.setdefault("caption_styles", [saved.pop("caption_style")])
+        saved.pop("caption_style", None)
+    return {**Style().model_dump(), **saved}
