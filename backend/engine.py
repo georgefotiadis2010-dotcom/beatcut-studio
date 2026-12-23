@@ -413,7 +413,7 @@ def render_variant(
             path, info = sources[clip]
             filters = [
                 f"fps={FPS}",
-                f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
+                f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos:out_range=tv",
                 f"crop={width}:{height}",
                 "setsar=1",
             ]
@@ -424,7 +424,8 @@ def render_variant(
                     "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
                     "tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv"
                 )
-            filters.append("format=yuv420p")
+            # The same tags on every piece: FFmpeg restarts its filters, losing frames, if they change.
+            filters.append("format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
             # Looping covers clips shorter than the segment.
             loop = ["-stream_loop", "-1"] if info["duration"] < lengths[index] + 0.1 else []
             _run(

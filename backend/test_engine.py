@@ -56,7 +56,10 @@ def main() -> None:
             paths.append(work / f"{color}.mp4")
             size = "1920x1080" if i % 2 else "720x1280"
             ffmpeg("-f", "lavfi", "-i", f"color={color}:s={size}:r={[24, 30, 60][i % 3]}:d=8",
-                   "-pix_fmt", "yuv420p", paths[-1])
+                   "-pix_fmt", "yuv420p",
+                   # Cameras tag their colors and some apps don't; mixing them once lost frames.
+                   *(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"] if i % 2 else []),
+                   paths[-1])
 
         beats = (np.arange(85) * 60 / BPM).round(3).tolist()
         energy = [0.3] * 18 + [1.0] * 22
