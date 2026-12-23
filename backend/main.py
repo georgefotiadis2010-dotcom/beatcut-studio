@@ -323,6 +323,39 @@ def delete_clip(clip_id: str) -> dict:
 
 
 
+class Board(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    clips: list[str] = []
+
+
+@api.get("/boards")
+def list_boards() -> list[dict]:
+    return sorted(store.list_boards(), key=lambda b: b["name"].lower())
+
+
+@api.post("/boards")
+def add_board(board: Board) -> dict:
+    saved = {"id": uuid.uuid4().hex[:12], **board.model_dump()}
+    store.save_board(saved)
+    return saved
+
+
+@api.put("/boards/{board_id}")
+def save_board(board_id: str, board: Board) -> dict:
+    if all(b["id"] != board_id for b in store.list_boards()):
+        raise HTTPException(404, "Board not found.")
+    saved = {"id": board_id, **board.model_dump()}
+    store.save_board(saved)
+    return saved
+
+
+@api.delete("/boards/{board_id}")
+def delete_board(board_id: str) -> dict:
+    """Removes the board only; its clips stay in the library."""
+    store.delete_board(board_id)
+    return {"deleted": board_id}
+
+
 class ClipChoice(BaseModel):
     excluded: list[str]
 

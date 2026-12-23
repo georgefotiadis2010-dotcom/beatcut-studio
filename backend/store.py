@@ -38,6 +38,13 @@ def _save(path: Path, item: dict) -> None:
         _write(path, items)
 
 
+def _delete(path: Path, item_id: str) -> None:
+    with _lock:
+        items = _read(path)
+        items.pop(item_id, None)
+        _write(path, items)
+
+
 def list_projects() -> list[dict]:
     return _list(config.PROJECTS_FILE)
 
@@ -71,7 +78,16 @@ def save_clip(clip: dict) -> None:
 
 
 def delete_clip(clip_id: str) -> None:
-    with _lock:
-        clips = _read(config.CLIPS_FILE)
-        clips.pop(clip_id, None)
-        _write(config.CLIPS_FILE, clips)
+    _delete(config.CLIPS_FILE, clip_id)
+
+
+def list_boards() -> list[dict]:
+    return _list(config.BOARDS_FILE)
+
+
+def save_board(board: dict) -> None:
+    _save(config.BOARDS_FILE, board)
+
+
+def delete_board(board_id: str) -> None:
+    _delete(config.BOARDS_FILE, board_id)

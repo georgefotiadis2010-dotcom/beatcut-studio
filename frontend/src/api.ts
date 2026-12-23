@@ -123,9 +123,20 @@ export type Clip = {
   width: number
   height: number
   fps: number
+  color: ClipColor
 }
 
+export type ClipColor =
+  | 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'mono'
+
+/** A named collection of clips from any pack. */
+export type Board = { id: string; name: string; clips: string[] }
+
 export const thumbUrl = (id: string) => `/api/clips/${id}/thumb`
+export const listBoards = () => request<Board[]>('/boards')
+export const addBoard = (name: string, clips: string[]) => send<Board>('POST', '/boards', { name, clips })
+export const saveBoard = ({ id, name, clips }: Board) => send<Board>('PUT', `/boards/${id}`, { name, clips })
+export const deleteBoard = (id: string) => request<{ deleted: string }>(`/boards/${id}`, { method: 'DELETE' })
 export const listClips = () => request<Clip[]>('/clips/list')
 export const deleteClip = (id: string) =>
   request<{ deleted: string }>(`/clips/${id}`, { method: 'DELETE' })

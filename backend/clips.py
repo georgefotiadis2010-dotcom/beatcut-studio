@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 
+import numpy as np
+
 import config
 import store
 
@@ -81,6 +83,40 @@ def make_thumbnail(path: Path, clip_id: str, duration: float) -> None:
         raise ClipError("No frames could be read from this video.")
 
 
+# Where each color family ends, in degrees around the color wheel.
+HUES = [(16, "red"), (42, "orange"), (68, "yellow"), (160, "green"), (195, "teal"),
+        (255, "blue"), (290, "purple"), (342, "pink"), (361, "red")]
+
+
+def main_color(clip_id: str) -> str:
+    """The color family that stands out most in the clip's thumbnail."""
+    result = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", str(thumb_path(clip_id)),
+         "-vf", "scale=48:48", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+        capture_output=True,
+    )
+    pixels = np.frombuffer(result.stdout, np.uint8).reshape(-1, 3) / 255
+    if not len(pixels):
+        return "mono"
+    high, low = pixels.max(1), pixels.min(1)
+    chroma = high - low
+    if chroma.mean() < 0.07:
+        return "mono"
+    r, g, b = pixels.T
+    safe = np.where(chroma == 0, 1, chroma)
+    hue = np.select(
+        [high == r, high == g], [((g - b) / safe) % 6, (b - r) / safe + 2], (r - g) / safe + 4
+    ) * 60
+    # Vivid pixels count for more than dull ones.
+    totals: dict[str, float] = {}
+    start = 0
+    for end, name in HUES:
+        inside = (hue >= start) & (hue < end)
+        totals[name] = totals.get(name, 0) + float(chroma[inside].sum())
+        start = end
+    return max(totals, key=totals.get)
+
+
 def add_clip(clip_id: str, path: Path, name: str, tag: str, source: str) -> dict:
     details = probe(path)
     make_thumbnail(path, clip_id, details["duration"])
@@ -91,6 +127,7 @@ def add_clip(clip_id: str, path: Path, name: str, tag: str, source: str) -> dict
         "pack_tag": clean_tag(tag),
         "source": source,
         "added_at": datetime.now(timezone.utc).isoformat(),
+        "color": main_color(clip_id),
         **details,
     }
     store.save_clip(clip)
@@ -110,6 +147,8 @@ def list_clips() -> list[dict]:
         for file, clip in known.items():
             if not clip_path(clip).is_file():
                 remove_clip(clip)
+            elif "color" not in clip:  # added before clips had colors
+                store.save_clip({**clip, "color": main_color(clip["id"])})
         for path in sorted(config.PACKS_DIR.glob("*/*")):
             file = str(path.relative_to(config.WORKSPACE_DIR))
             if (

@@ -18,9 +18,9 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 - [x] **16. Cover art ending.** Optional artwork and text for the last seconds.
 
 ## Footage
-- [ ] **17. Choose by pack.** Turn a whole pack on or off for a song.
-- [ ] **18. Color filter.** Sort clips by main color and pick a matching set.
-- [ ] **19. Boards.** Save clips from any pack to a named board and build from it.
+- [x] **17. Choose by pack.** Turn a whole pack on or off for a song.
+- [x] **18. Color filter.** Sort clips by main color and pick a matching set.
+- [x] **19. Boards.** Save clips from any pack to a named board and build from it.
 - [ ] **20. Swap a clip.** Replace one shot in a finished version and remake only that version.
 
 ## Faster start
