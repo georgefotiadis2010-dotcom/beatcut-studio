@@ -1,0 +1,269 @@
+{
+  "bold": {
+    "label": "Bold",
+    "assFont": "Avenir Next Condensed Heavy",
+    "cssFont": "Avenir Next Condensed",
+    "weight": 900,
+    "italic": false,
+    "size": 118,
+    "lineHeight": 1.366,
+    "char": 0.62,
+    "maxWords": 3,
+    "outline": 7,
+    "shadow": 4,
+    "upper": true,
+    "effect": "pop",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "this",
+      "is",
+      "it"
+    ]
+  },
+  "minimal": {
+    "label": "Minimal",
+    "assFont": "Avenir Next Demi Bold",
+    "cssFont": "Avenir Next",
+    "weight": 600,
+    "italic": false,
+    "size": 72,
+    "lineHeight": 1.366,
+    "char": 0.56,
+    "maxWords": 4,
+    "outline": 2,
+    "shadow": 2,
+    "upper": false,
+    "effect": "reveal",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "words",
+      "appear",
+      "as",
+      "sung"
+    ]
+  },
+  "karaoke": {
+    "label": "Karaoke",
+    "assFont": "Avenir Next Bold",
+    "cssFont": "Avenir Next",
+    "weight": 700,
+    "italic": false,
+    "size": 64,
+    "lineHeight": 1.366,
+    "char": 0.58,
+    "maxWords": 5,
+    "outline": 4,
+    "shadow": 2,
+    "upper": false,
+    "effect": "fill",
+    "bottom": [
+      0.25,
+      0.08
+    ],
+    "sample": [
+      "Your",
+      "lyrics",
+      "fill",
+      "as",
+      "sung"
+    ]
+  },
+  "neon": {
+    "label": "Neon",
+    "assFont": "Futura Medium",
+    "cssFont": "Futura",
+    "weight": 500,
+    "italic": false,
+    "size": 96,
+    "lineHeight": 1.298,
+    "char": 0.54,
+    "maxWords": 3,
+    "outline": 7,
+    "shadow": 0,
+    "upper": false,
+    "effect": "glow",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "city",
+      "lights",
+      "on"
+    ]
+  },
+  "label": {
+    "label": "Label",
+    "assFont": "DIN Alternate Bold",
+    "cssFont": "DIN Alternate",
+    "weight": 700,
+    "italic": false,
+    "size": 76,
+    "lineHeight": 1.164,
+    "char": 0.55,
+    "maxWords": 4,
+    "outline": 12,
+    "shadow": 0,
+    "upper": false,
+    "effect": "box",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "one",
+      "more",
+      "time"
+    ]
+  },
+  "poster": {
+    "label": "Poster",
+    "assFont": "Futura Condensed ExtraBold",
+    "cssFont": "Futura",
+    "weight": 800,
+    "italic": false,
+    "size": 210,
+    "lineHeight": 1.273,
+    "char": 0.54,
+    "maxWords": 1,
+    "outline": 0,
+    "shadow": 9,
+    "upper": true,
+    "effect": "single",
+    "bottom": [
+      0.4,
+      0.36
+    ],
+    "sample": [
+      "LOUD"
+    ]
+  },
+  "film": {
+    "label": "Film",
+    "assFont": "Georgia Italic",
+    "cssFont": "Georgia",
+    "weight": 400,
+    "italic": true,
+    "size": 60,
+    "lineHeight": 1.136,
+    "char": 0.5,
+    "maxWords": 6,
+    "outline": 1,
+    "shadow": 3,
+    "upper": false,
+    "effect": "phrase",
+    "bottom": [
+      0.25,
+      0.12
+    ],
+    "sample": [
+      "and",
+      "then",
+      "it",
+      "was",
+      "quiet"
+    ]
+  },
+  "marker": {
+    "label": "Marker",
+    "assFont": "Marker Felt Wide",
+    "cssFont": "Marker Felt",
+    "weight": 700,
+    "italic": false,
+    "size": 104,
+    "lineHeight": 1.145,
+    "char": 0.5,
+    "maxWords": 3,
+    "outline": 5,
+    "shadow": 0,
+    "upper": false,
+    "effect": "tilt",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "wrote",
+      "this",
+      "down"
+    ]
+  },
+  "signal": {
+    "label": "Signal",
+    "assFont": "Impact",
+    "cssFont": "Impact",
+    "weight": 400,
+    "italic": false,
+    "size": 118,
+    "lineHeight": 1.22,
+    "char": 0.52,
+    "maxWords": 3,
+    "outline": 0,
+    "shadow": 0,
+    "upper": true,
+    "effect": "split",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "signal",
+      "lost",
+      "now"
+    ]
+  },
+  "wire": {
+    "label": "Wire",
+    "assFont": "Avenir Next Heavy",
+    "cssFont": "Avenir Next",
+    "weight": 900,
+    "italic": false,
+    "size": 100,
+    "lineHeight": 1.366,
+    "char": 0.66,
+    "maxWords": 3,
+    "outline": 3,
+    "shadow": 0,
+    "upper": true,
+    "effect": "stroke",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "feel",
+      "it",
+      "now"
+    ]
+  },
+  "typed": {
+    "label": "Typed",
+    "assFont": "American Typewriter Semibold",
+    "cssFont": "American Typewriter",
+    "weight": 600,
+    "italic": false,
+    "size": 70,
+    "lineHeight": 1.154,
+    "char": 0.54,
+    "maxWords": 4,
+    "outline": 3,
+    "shadow": 0,
+    "upper": false,
+    "effect": "type",
+    "bottom": [
+      0.32,
+      0.16
+    ],
+    "sample": [
+      "dear",
+      "you",
+      "again"
+    ]
+  }
+}

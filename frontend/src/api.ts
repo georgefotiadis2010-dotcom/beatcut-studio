@@ -1,3 +1,5 @@
+import type captions from './captions.json'
+
 export type Section = { label: string; start: number; end: number }
 
 /** Times are seconds from the start of the trimmed clip. */
@@ -10,7 +12,7 @@ export type Lyrics = {
   edited: boolean
 }
 
-export type CaptionStyle = 'bold' | 'minimal' | 'karaoke'
+export type CaptionStyle = keyof typeof captions
 
 export type Style = {
   cut_density: '1' | '2' | '4' | 'dynamic'

@@ -1,5 +1,6 @@
 """Beat-synced video assembly: cut planning, captions and rendering."""
 
+import json
 import random
 import re
 import shutil
@@ -19,26 +20,14 @@ HOOK_SEC = 3.0
 MIN_CUT_SEC = 0.2
 CUTTING_SHARE = 0.4  # roughly how much of a render is spent cutting clips
 
-# ASS sizes a font by its full line height, CSS by its em. This is Avenir Next's ratio.
-ASS_FONT_SCALE = 1.366
-
-# `size` is in CSS pixels; keep in step with StylePreview.tsx.
+# Shared with the app's preview. Sizes are in CSS pixels of the 1080-wide video.
+# `lineHeight` is the font's own: ASS sizes a font by it, CSS by its em.
 # `char` is the average letter width as a share of the size.
 # `bottom` is the distance from the bottom of the frame, with and without the safe zone.
-CAPTION_STYLES = {
-    "bold": {
-        "font": "Avenir Next Condensed Heavy", "size": 118, "char": 0.62,
-        "max_words": 3, "outline": 7, "shadow": 4, "bottom": (0.32, 0.16),
-    },
-    "minimal": {
-        "font": "Avenir Next Demi Bold", "size": 72, "char": 0.56,
-        "max_words": 4, "outline": 2, "shadow": 2, "bottom": (0.32, 0.16),
-    },
-    "karaoke": {
-        "font": "Avenir Next Bold", "size": 64, "char": 0.58,
-        "max_words": 5, "outline": 4, "shadow": 2, "bottom": (0.25, 0.08),
-    },
-}
+CAPTION_STYLES = json.loads(
+    (Path(__file__).parent.parent / "frontend/src/captions.json").read_text()
+)
+HOOK_LINE_HEIGHT = 1.366  # Avenir Next
 HOOK_TOP = {"top": 0.13, "upper-mid": 0.27, "center": 0.43}
 
 
@@ -117,7 +106,7 @@ def _group_words(words: list[dict], style: dict) -> list[list[dict]]:
         group = groups[-1] if groups else []
         fits = (
             group
-            and len(group) < style["max_words"]
+            and len(group) < style["maxWords"]
             and len(" ".join(w["word"] for w in [*group, word])) <= max_chars
             and word["start"] - group[-1]["end"] < 0.6
             and not re.search(r"[.!?]$", group[-1]["word"])
@@ -145,6 +134,10 @@ def generate_ass_subtitles(
     style = CAPTION_STYLES[style_preset]
     accent = _ass_color(accent_hex)
     plain = _ass_color(text_hex)
+    red, green, blue = (int(accent_hex[i:i + 2], 16) for i in (1, 3, 5))
+    opposite = _ass_color(f"#{255 - red:02x}{255 - green:02x}{255 - blue:02x}")
+    # Black or white, whichever reads better on the accent color.
+    contrast = "000000" if 0.3 * red + 0.59 * green + 0.11 * blue > 140 else "FFFFFF"
     margin_v = round(HEIGHT * style["bottom"][0 if safe_zone else 1])
     hook_top = round(HEIGHT * HOOK_TOP[hook_position])
     events: list[str] = []
@@ -159,10 +152,12 @@ def generate_ass_subtitles(
         # \q0 lets a long hook wrap; captions are already split to fit one line.
         add(1, 0, HOOK_SEC, "Hook", r"{\q0\fad(0,150)}" + _ass_text(hook_text))
 
+    effect = style["effect"]
+    x, y = WIDTH // 2, HEIGHT - margin_v
     groups = _group_words(words, style)
     for g, group in enumerate(groups):
         labels = [_ass_text(re.sub(r"[.,;:]+$", "", w["word"])) or w["word"] for w in group]
-        if style_preset == "bold":
+        if style["upper"]:
             labels = [label.upper() for label in labels]
         next_start = groups[g + 1][0]["start"] if g + 1 < len(groups) else float("inf")
         group_end = min(group[-1]["end"] + 0.35, next_start)
@@ -170,9 +165,11 @@ def generate_ass_subtitles(
         # Shrink a single word that's too long for the line.
         width = len(" ".join(labels)) * style["size"] * style["char"]
         shrink = min(1.0, (WIDTH - 2 * SIDE_MARGIN) / width)
-        size = rf"\fs{round(style['size'] * ASS_FONT_SCALE * shrink)}"
+        size = rf"\fs{round(style['size'] * style['lineHeight'] * shrink)}"
 
-        if style_preset == "karaoke":
+        # Effects where one line covers the whole group.
+        whole = None
+        if effect == "fill":
             clock = group[0]["start"]
             parts = []
             for word, label in zip(group, labels):
@@ -180,37 +177,71 @@ def generate_ass_subtitles(
                 sung = round((word["end"] - word["start"]) * 100)
                 parts.append((rf"{{\k{wait}}}" if wait > 0 else "") + rf"{{\kf{sung}}}{label}")
                 clock = word["end"]
-            add(0, group[0]["start"], group_end, "Caption", f"{{{size}}}" + " ".join(parts))
+            whole = f"{{{size}}}" + " ".join(parts)
+        elif effect == "phrase":
+            whole = rf"{{{size}\fad(180,120)}}" + " ".join(labels)
+        elif effect == "single":
+            pop = r"\fscx82\fscy82\t(0,90,\fscx100\fscy100)"
+            whole = f"{{{size}{pop}}}" + " ".join(labels)
+        elif effect == "type":
+            parts = []
+            for word, label in zip(group, labels):
+                at = (word["start"] - group[0]["start"]) * 1000
+                gap = min(60, (word["end"] - word["start"]) * 1000 / len(label))
+                letters = [
+                    rf"{{\alpha&HFF&\t({round(at + i * gap)},{round(at + i * gap) + 1},\alpha&H00&)}}{letter}"
+                    for i, letter in enumerate(label)
+                ]
+                parts.append("".join(letters))
+            whole = f"{{{size}}}" + " ".join(parts)
+        if whole is not None:
+            add(0, group[0]["start"], group_end, "Caption", whole)
             continue
 
         for i, word in enumerate(group):
             end = group[i + 1]["start"] if i + 1 < len(group) else group_end
+            if effect == "split":
+                # Two colored copies jump apart on each word, then settle behind the text.
+                line = " ".join(labels[:i + 1] + [rf"{{\alpha&HFF&}}{l}" for l in labels[i + 1:]])
+                side = 1 if i % 2 else -1
+                for color, way in ((accent, side), (opposite, -side)):
+                    move = rf"\move({x + 26 * way},{y},{x + 7 * way},{y},0,110)"
+                    add(0, word["start"], end, "Caption", rf"{{{size}\1c{color}{move}}}{line}")
+                add(1, word["start"], end, "Caption", rf"{{{size}\pos({x},{y})}}{line}")
+                continue
             parts = []
             for j, label in enumerate(labels):
-                if j == i and style_preset == "bold":
+                current, unsung = j == i, j > i
+                tag = rf"\1c{accent if current else plain}\fscx100\fscy100"
+                if effect == "pop" and current:
                     tag = (
                         rf"\1c{accent}\t(0,60,\fscx110\fscy110)"
                         r"\t(60,160,\fscx100\fscy100)"
                     )
-                elif j == i:
-                    tag = rf"\alpha&H00&\1c{accent}"
-                elif j > i and style_preset == "minimal":
-                    tag = r"\alpha&HFF&"  # not sung yet: keeps its space but stays hidden
-                else:
-                    tag = rf"\1c{plain}\fscx100\fscy100"
+                elif effect in ("reveal", "tilt"):
+                    tag += r"\alpha&HFF&" if unsung else r"\alpha&H00&"
+                elif effect == "glow":
+                    tag = rf"\1c{plain}\3c{accent}\blur9" + (r"\1a&H00&\3a&H00&" if current else r"\1a&H50&\3a&HB0&")
+                elif effect == "box":
+                    tag = r"\alpha&HFF&" if unsung else r"\alpha&H00&"
+                elif effect == "stroke":
+                    tag = rf"\3c{accent if current else plain}\1c{accent}" + (r"\1a&H00&" if current else r"\1a&HFF&")
                 parts.append(f"{{{tag}}}{label}")
-            add(0, word["start"], end, "Caption", f"{{{size}}}" + " ".join(parts))
+            lead = size + (rf"\pos({x},{y})\frz3" if effect == "tilt" else "")
+            add(0, word["start"], end, "Caption", f"{{{lead}}}" + " ".join(parts))
 
-    def style_line(name: str, font: str, size: float, primary: str, box: bool,
+    def style_line(name: str, font: str, size: float, primary: str, box: str | None,
                    outline: float, shadow: float, align: int, margin: int) -> str:
-        edge = "&H00FFFFFF" if box else "&H00000000"
+        edge = "&H00" + (box or "000000")
         return (
-            f"Style: {name},{font},{round(size * ASS_FONT_SCALE)},{primary},&H00{plain[2:-1]},"
-            f"{edge},&H80000000,0,0,0,0,100,100,0,0,{3 if box else 1},{outline},{shadow},"
+            f"Style: {name},{font},{round(size)},{primary},&H00{plain[2:-1]},"
+            f"{edge},{back},0,0,0,0,100,100,0,0,{3 if box else 1},{outline},{shadow},"
             f"{align},{SIDE_MARGIN},{SIDE_MARGIN},{margin},1"
         )
 
-    primary = "&H00" + (accent if style_preset == "karaoke" else plain)[2:-1]
+    bare = accent[2:-1]
+    primary = "&H00" + {"fill": bare, "box": contrast}.get(effect, plain[2:-1])
+    back = f"&H00{bare}" if effect == "single" else "&H80000000"
     header = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -224,9 +255,10 @@ def generate_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        style_line("Caption", style["font"], style["size"], primary, False,
-                   style["outline"], style["shadow"], 2, margin_v),
-        style_line("Hook", "Avenir Next Bold", hook_size, "&H00000000", True, 14, 0, 8, hook_top),
+        style_line("Caption", style["assFont"], style["size"] * style["lineHeight"], primary,
+                   bare if effect == "box" else None, style["outline"], style["shadow"], 2, margin_v),
+        style_line("Hook", "Avenir Next Bold", hook_size * HOOK_LINE_HEIGHT, "&H00000000",
+                   "FFFFFF", 14, 0, 8, hook_top),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",

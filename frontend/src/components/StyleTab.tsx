@@ -1,6 +1,7 @@
 import { Plus, X } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { CaptionStyle, Style } from '../api'
+import captions from '../captions.json'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -125,11 +126,7 @@ function ColorPicker({ label, value, onChange }: ColorProps) {
 
 const MAX_HOOKS = 5
 
-const LOOKS: { value: CaptionStyle; label: string }[] = [
-  { value: 'bold', label: 'Bold' },
-  { value: 'minimal', label: 'Minimal' },
-  { value: 'karaoke', label: 'Karaoke' },
-]
+const LOOKS = Object.entries(captions).map(([value, { label }]) => ({ value: value as CaptionStyle, label }))
 
 type Props = {
   style: Style

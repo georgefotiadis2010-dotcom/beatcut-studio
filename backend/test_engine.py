@@ -33,6 +33,17 @@ def cut_frames(video: Path) -> list[int]:
     return (np.where(np.abs(np.diff(pixels, axis=0)).sum(1) > 60)[0] + 1).tolist()
 
 
+def check_font(style: dict, ass: Path) -> None:
+    """A missing font silently falls back to another, so make sure ours was used."""
+    log = subprocess.run(
+        ["ffmpeg", "-v", "verbose", "-nostdin", "-f", "lavfi", "-i", "color=s=108x192:d=1",
+         "-vf", f"ass={ass}", "-f", "null", "-"], capture_output=True, text=True).stderr
+    picked = [line.split(", ")[-1] for line in log.splitlines()
+              if "fontselect:" in line and f"({style['assFont']}," in line]
+    letters = lambda name: name.replace("-", "").replace(" ", "").lower()
+    assert picked and all(letters(p) == letters(style["assFont"]) for p in picked), (style, picked)
+
+
 def main() -> None:
     config.prefer_full_ffmpeg()
     with tempfile.TemporaryDirectory() as temp:
@@ -65,6 +76,7 @@ def main() -> None:
         for preset in engine.CAPTION_STYLES:
             ass = work / f"{preset}.ass"
             engine.generate_ass_subtitles(words, "Wait for the drop", preset, "#ffd400", ass)
+            check_font(engine.CAPTION_STYLES[preset], ass)
             engine.render_variant(
                 song, *TRIM, paths, plan, ass,
                 {"seed": 1, "beat_zoom": True, "downbeats": beats[::4], "dark_overlay": 15}, out,

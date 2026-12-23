@@ -5,7 +5,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 
-CaptionStyle = Literal["bold", "minimal", "karaoke"]
+CaptionStyle = Literal[
+    "bold", "minimal", "karaoke", "neon", "label", "poster",
+    "film", "marker", "signal", "wire", "typed",
+]
 
 
 class Style(BaseModel):

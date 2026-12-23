@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
+import captions from '../captions.json'
 import { listClips, thumbUrl, type CaptionStyle, type Style } from '../api'
 
 /** Convert pixels in the 1080-wide video to this preview's size. */
@@ -6,21 +7,71 @@ const px = (pixels: number) => `${(pixels / 1080) * 100}cqw`
 
 const HOOK_TOP = { top: '13%', 'upper-mid': '27%', center: '43%' }
 
-// Keep in step with CAPTION_STYLES in backend/engine.py.
-// `bottom` is the distance from the bottom of the frame, with and without the safe zone.
-const CAPTIONS = {
-  bold: { font: '"Avenir Next Condensed"', size: 118, weight: 900, outline: 7, bottom: ['32%', '16%'], words: ['THIS', 'IS', 'IT'] },
-  minimal: { font: '"Avenir Next"', size: 72, weight: 600, outline: 2, bottom: ['32%', '16%'], words: ['words', 'appear', 'as', 'sung'] },
-  karaoke: { font: '"Avenir Next"', size: 64, weight: 700, outline: 4, bottom: ['25%', '8%'], words: ['Your', 'lyrics', 'fill', 'as', 'sung'] },
-}
 const ACTIVE_WORD = 1
-const LINE_HEIGHT = 1.366 // matches how the renderer spaces Avenir Next
+const HOOK_LINE_HEIGHT = 1.366 // Avenir Next's own, which the renderer uses
+
+/** Black or white, whichever reads better on the color. Matches engine.py. */
+function contrast(hex: string) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  return 0.3 * r + 0.59 * g + 0.11 * b > 140 ? '#000000' : '#ffffff'
+}
+
+const opposite = (hex: string) =>
+  `#${(0xffffff - parseInt(hex.slice(1), 16)).toString(16).padStart(6, '0')}`
+
+/** The caption line, drawn as close to the finished video as CSS allows. */
+function lineLook(effect: string, outline: number, shadow: number, accent: string): CSSProperties {
+  if (effect === 'glow' || effect === 'stroke' || effect === 'box') return {}
+  if (effect === 'split')
+    return { textShadow: `${px(-7)} 0 ${accent}, ${px(7)} 0 ${opposite(accent)}` }
+  if (effect === 'single') return { textShadow: `${px(shadow)} ${px(shadow)} ${accent}` }
+  return {
+    WebkitTextStroke: `${px(outline * 2)} black`,
+    paintOrder: 'stroke fill',
+    transform: effect === 'tilt' ? 'rotate(-3deg)' : undefined,
+  }
+}
+
+function wordLook(effect: string, outline: number, i: number, text: string, accent: string): CSSProperties {
+  const current = i === ACTIVE_WORD
+  const unsung = i > ACTIVE_WORD
+  switch (effect) {
+    case 'fill':
+      return { color: unsung ? text : accent }
+    case 'phrase':
+    case 'single':
+      return { color: text }
+    case 'type':
+      return { color: text, visibility: unsung ? 'hidden' : undefined }
+    case 'split':
+      return { color: text, visibility: unsung ? 'hidden' : undefined }
+    case 'glow':
+      return { color: text, opacity: current ? 1 : 0.6, textShadow: `0 0 ${px(14)} ${accent}, 0 0 ${px(26)} ${accent}` }
+    case 'box':
+      return {
+        color: contrast(accent),
+        background: accent,
+        boxShadow: `0 0 0 ${px(outline)} ${accent}`,
+        visibility: unsung ? 'hidden' : undefined,
+      }
+    case 'stroke':
+      return {
+        color: current ? accent : 'transparent',
+        WebkitTextStroke: `${px(outline)} ${current ? accent : text}`,
+      }
+    case 'reveal':
+    case 'tilt':
+      return { color: current ? accent : text, visibility: unsung ? 'hidden' : undefined }
+    default:
+      return { color: current ? accent : text }
+  }
+}
 
 type Props = { style: Style; look: CaptionStyle; hook: string; bpm: number }
 
 export default function StylePreview({ style, look, hook, bpm }: Props) {
   const [thumb, setThumb] = useState<string | null>(null)
-  const caption = CAPTIONS[look]
+  const caption = captions[look]
 
   useEffect(() => {
     let current = true
@@ -33,16 +84,11 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
     }
   }, [])
 
-  const colorOf = (word: number) => {
-    const lit = look === 'karaoke' ? word <= ACTIVE_WORD : word === ACTIVE_WORD
-    return lit ? style.accent : style.text_color
-  }
-
   return (
     <figure className="flex h-full max-h-[720px] flex-col items-center gap-2">
       <div
         className="@container relative aspect-[9/16] min-h-0 flex-1 overflow-hidden rounded-xl border border-line bg-zinc-700 text-center text-white"
-        style={{ lineHeight: LINE_HEIGHT }}
+        style={{ lineHeight: HOOK_LINE_HEIGHT }}
       >
         {thumb && (
           <img
@@ -70,22 +116,19 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
         {(style.show === 'both' || style.show === 'lyrics') && <p
           className="absolute inset-x-0 whitespace-nowrap"
           style={{
-            bottom: caption.bottom[style.safe_zone ? 0 : 1],
+            bottom: `${caption.bottom[style.safe_zone ? 0 : 1] * 100}%`,
             fontSize: px(caption.size),
-            fontFamily: `${caption.font}, sans-serif`,
+            lineHeight: caption.lineHeight,
+            fontFamily: `"${caption.cssFont}", sans-serif`,
             fontWeight: caption.weight,
-            WebkitTextStroke: `${px(caption.outline * 2)} black`,
-            paintOrder: 'stroke fill',
+            fontStyle: caption.italic ? 'italic' : undefined,
+            fontStretch: look === 'poster' ? 'condensed' : undefined,
+            textTransform: caption.upper ? 'uppercase' : undefined,
+            ...lineLook(caption.effect, caption.outline, caption.shadow, style.accent),
           }}
         >
-          {caption.words.map((word, i) => (
-            <span
-              key={word}
-              style={{
-                color: colorOf(i),
-                visibility: look === 'minimal' && i > ACTIVE_WORD ? 'hidden' : undefined,
-              }}
-            >
+          {caption.sample.map((word, i) => (
+            <span key={word} style={wordLook(caption.effect, caption.outline, i, style.text_color, style.accent)}>
               {word}{' '}
             </span>
           ))}

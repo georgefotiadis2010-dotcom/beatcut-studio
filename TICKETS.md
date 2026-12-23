@@ -12,8 +12,8 @@ No copied assets, footage, fonts or preset names. Everything runs on this Mac.
 
 ## Text and look
 - [x] **12. Show lyrics, hook, both or neither.** Plus a separate text color.
-- [ ] **13. Caption styles, set 1.** Four new original designs.
-- [ ] **14. Caption styles, set 2.** Four more, including handwritten and glitch-type looks.
+- [x] **13. Caption styles, set 1.** Four new original designs.
+- [x] **14. Caption styles, set 2.** Four more, including handwritten and glitch-type looks.
 - [ ] **15. Film looks.** Widescreen bars, grain and vignette.
 - [ ] **16. Cover art ending.** Optional artwork and text for the last seconds.
 
