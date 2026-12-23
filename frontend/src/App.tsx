@@ -9,6 +9,7 @@ import {
   type Project,
   type ProjectSummary,
 } from './api'
+import LyricsTab from './components/LyricsTab'
 import SongDrop from './components/SongDrop'
 import TrimEditor from './components/TrimEditor'
 import { windowAt, type Trim } from './trim'
@@ -132,7 +133,7 @@ export default function App() {
                 {error}
               </p>
             )}
-            {/* Stays mounted so the loop keeps playing while other tabs are open. */}
+            {/* Tabs stay mounted so playback and transcription carry on when you switch. */}
             <div role="tabpanel" hidden={tab !== 'Audio'} className="space-y-6">
               {project && trim && (
                 <TrimEditor
@@ -145,7 +146,14 @@ export default function App() {
               )}
               <SongDrop busy={uploading} compact={project !== null} onFile={upload} />
             </div>
-            {tab !== 'Audio' && (
+            <div role="tabpanel" hidden={tab !== 'Lyrics'}>
+              {project && trim ? (
+                <LyricsTab key={project.id} project={project} trim={trim} />
+              ) : (
+                <p className="py-12 text-center text-sm text-zinc-400">Add a song in the Audio tab first.</p>
+              )}
+            </div>
+            {(tab === 'Footage' || tab === 'Style & Hook') && (
               <p role="tabpanel" className="py-12 text-center text-sm text-zinc-400">
                 {tab} isn't built yet.
               </p>

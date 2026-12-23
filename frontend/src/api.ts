@@ -1,5 +1,17 @@
 export type Section = { label: string; start: number; end: number }
 
+/** Times are seconds from the start of the trimmed clip. */
+export type Word = { word: string; start: number; end: number }
+
+export type Lyrics = {
+  words: Word[]
+  trim_start: number
+  trim_end: number
+  edited: boolean
+}
+
+export type WhisperModel = 'base' | 'small'
+
 export type Project = {
   id: string
   name: string
@@ -12,6 +24,7 @@ export type Project = {
   tempo_factor: number
   trim_start: number | null
   trim_end: number | null
+  lyrics?: Lyrics
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
@@ -32,9 +45,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json()
 }
 
-function put<T>(path: string, body: unknown): Promise<T> {
+function send<T>(method: 'PUT' | 'POST', path: string, body: unknown): Promise<T> {
   return request(path, {
-    method: 'PUT',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
@@ -44,9 +57,14 @@ export const audioUrl = (id: string) => `/api/projects/${id}/audio`
 export const listProjects = () => request<ProjectSummary[]>('/projects')
 export const getProject = (id: string) => request<Project>(`/projects/${id}`)
 export const saveTrim = (id: string, trim: { start: number; end: number }) =>
-  put<Project>(`/projects/${id}/trim`, trim)
+  send<Project>('PUT', `/projects/${id}/trim`, trim)
 export const saveTempo = (id: string, factor: number) =>
-  put<Project>(`/projects/${id}/tempo`, { factor })
+  send<Project>('PUT', `/projects/${id}/tempo`, { factor })
+
+export const transcribe = (id: string, model: WhisperModel) =>
+  send<Word[]>('POST', '/lyrics/transcribe', { project_id: id, model })
+export const saveLyrics = (id: string, { words, trim_start, trim_end }: Lyrics) =>
+  send<Lyrics>('POST', '/lyrics/save', { project_id: id, words, trim_start, trim_end })
 
 export function uploadSong(file: File) {
   const body = new FormData()

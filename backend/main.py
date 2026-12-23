@@ -10,10 +10,11 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import analysis
 import config
+import lyrics
 import store
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
@@ -165,6 +166,61 @@ class Tempo(BaseModel):
 def set_tempo(project_id: str, tempo: Tempo) -> dict:
     detected = require_project(project_id)["detected"]
     return store.update_project(project_id, analysis.scale_tempo(detected, tempo.factor))
+
+
+
+class TranscribeRequest(BaseModel):
+    project_id: str
+    model: Literal["base", "small"] = "base"
+
+
+@api.post("/lyrics/transcribe")
+def transcribe_lyrics(request: TranscribeRequest) -> list[dict]:
+    project = require_project(request.project_id)
+    start, end = project["trim_start"], project["trim_end"]
+    if start is None or end is None:
+        raise HTTPException(422, "Choose a section of the song first.")
+    try:
+        words = lyrics.transcribe(
+            config.AUDIO_DIR / project["audio_file"], start, end, request.model
+        )
+    except lyrics.TranscriptionError as error:
+        raise HTTPException(500, str(error)) from error
+    store.update_project(
+        project["id"],
+        {"lyrics": {"words": words, "trim_start": start, "trim_end": end, "edited": False}},
+    )
+    return words
+
+
+class Word(BaseModel):
+    word: str
+    start: float = Field(ge=0)
+    end: float
+
+
+class SaveLyricsRequest(BaseModel):
+    project_id: str
+    words: list[Word]
+    # The section these words were timed against.
+    trim_start: float
+    trim_end: float
+
+
+@api.post("/lyrics/save")
+def save_lyrics(request: SaveLyricsRequest) -> dict:
+    require_project(request.project_id)
+    length = request.trim_end - request.trim_start
+    if any(not w.start < w.end <= length + 0.01 for w in request.words):
+        raise HTTPException(422, "A word's timing falls outside the selected section.")
+    saved = {
+        "words": [w.model_dump() for w in sorted(request.words, key=lambda w: w.start)],
+        "trim_start": request.trim_start,
+        "trim_end": request.trim_end,
+        "edited": True,
+    }
+    store.update_project(request.project_id, {"lyrics": saved})
+    return saved
 
 
 app.include_router(api)
