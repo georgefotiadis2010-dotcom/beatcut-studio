@@ -60,17 +60,19 @@ export default function VideoStage({ status, running, error, count, projectName,
   return (
     <div className="flex h-full w-full flex-col gap-6 overflow-y-auto md:flex-row md:overflow-visible">
     <div className="flex h-full min-w-0 shrink-0 flex-col items-center gap-3 md:flex-1 md:shrink">
-      <div className="relative aspect-[9/16] min-h-0 max-h-[720px] flex-1 overflow-hidden rounded-xl border border-line bg-black">
+      <div className="relative aspect-[9/16] min-h-0 max-h-[720px] flex-1 overflow-hidden rounded-[20px] border border-[#26262a] bg-black shadow-[0_30px_70px_-24px_rgba(0,0,0,0.95)]">
         {video ? (
           <>
             <video ref={player} key={video.url} src={video.url} controls loop playsInline className="size-full" />
             {video.draft && (
-              <span className="pointer-events-none absolute top-3 left-3 rounded bg-black/70 px-2 py-0.5 text-xs">Preview</span>
+              <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/[0.10] bg-[#0b0b0c]/85 px-2.5 py-0.5 text-[9.5px] font-semibold tracking-[0.1em] text-white/75 uppercase">
+                Preview
+              </span>
             )}
             {showZones && <SafeZones />}
           </>
         ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center text-sm text-zinc-400">
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center text-sm text-white/45">
             {running ? (
               <p>Your first video will appear here when it's ready.</p>
             ) : (
@@ -78,12 +80,12 @@ export default function VideoStage({ status, running, error, count, projectName,
                 <p>Ready when you are. Your song section, lyrics, clips and style will be combined into finished videos.</p>
                 <button
                   onClick={onGenerate}
-                  className="flex items-center gap-2 rounded-md bg-accent px-4 py-2.5 font-medium text-bg hover:brightness-110"
+                  className="flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[10px] font-semibold tracking-[0.14em] text-black uppercase transition hover:bg-zinc-200"
                 >
-                  <Clapperboard size={16} aria-hidden />
+                  <Clapperboard size={14} aria-hidden />
                   Generate {count === 1 ? 'video' : `${count} videos`}
                 </button>
-                <button onClick={onPreview} className="text-zinc-400 underline hover:text-ink">
+                <button onClick={onPreview} className="text-xs text-white/45 underline transition hover:text-white">
                   See quick previews first
                 </button>
               </>
@@ -94,27 +96,27 @@ export default function VideoStage({ status, running, error, count, projectName,
 
       {running && status && (
         <div className="w-full max-w-sm" role="status">
-          <div className="flex justify-between text-sm">
+          <div className="flex justify-between text-xs text-white/85">
             <span>
               Making video {status.current} of {status.total}…
             </span>
             <span className="tabular-nums">{percent}%</span>
           </div>
-          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
-            <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.10]">
+            <div className="h-full rounded-full bg-white transition-[width]" style={{ width: `${percent}%` }} />
           </div>
-          <button onClick={onCancel} className="mt-2 text-sm text-zinc-400 underline hover:text-ink">
+          <button onClick={onCancel} className="mt-2 text-xs text-white/45 underline transition hover:text-white">
             Stop and keep the finished ones
           </button>
         </div>
       )}
       {error && (
-        <p role="alert" className="max-w-sm rounded-md bg-red-500/15 px-3 py-2 text-sm text-red-300">
+        <p role="alert" className="max-w-sm rounded-lg bg-red-500/15 px-3 py-2 text-xs text-red-300">
           {error}
         </p>
       )}
       {!running && (status?.state === 'done' || status?.state === 'cancelled') && status.note && (
-        <p className="max-w-sm text-center text-sm text-amber-200">{status.note}</p>
+        <p className="max-w-sm text-center text-xs text-amber-200">{status.note}</p>
       )}
 
       {video && (
@@ -126,12 +128,20 @@ export default function VideoStage({ status, running, error, count, projectName,
               aria-pressed={v === video}
               aria-label={`Show version ${v.number}`}
               onClick={() => setSelected(v.number)}
-              className={`relative h-20 w-[45px] shrink-0 overflow-hidden rounded-md border-2 ${
-                v === video ? 'border-accent' : 'border-line'
+              className={`relative h-[68px] w-[40px] shrink-0 overflow-hidden rounded-[10px] transition-[box-shadow,opacity] duration-150 ${
+                v === video ? '' : 'opacity-55 hover:opacity-90'
               }`}
+              style={{
+                boxShadow:
+                  v === video
+                    ? '0 0 0 2px rgba(255,255,255,0.92), 0 10px 24px -10px rgba(0,0,0,0.9)'
+                    : '0 0 0 1px rgba(255,255,255,0.12)',
+              }}
             >
               <img src={v.thumb} alt="" loading="lazy" className="size-full object-cover" />
-              <span className="absolute inset-x-0 bottom-0 bg-black/70 text-xs">v{v.number}</span>
+              <span className="absolute inset-x-0 bottom-0 bg-black/65 py-0.5 text-[8px] font-bold tracking-[0.06em] text-white/90 tabular-nums">
+                v{v.number}
+              </span>
             </button>
           ))}
           </div>
@@ -144,7 +154,7 @@ export default function VideoStage({ status, running, error, count, projectName,
                     batch.current = false
                     onExport([video.number])
                   }}
-                  className="rounded-md bg-ink px-4 py-2 text-sm font-medium text-bg hover:bg-white disabled:opacity-40"
+                  className="rounded-full bg-white px-4 py-2 text-[10px] font-semibold tracking-[0.14em] text-black uppercase transition hover:bg-zinc-200 disabled:opacity-40"
                 >
                   Export v{video.number}
                 </button>
@@ -152,7 +162,7 @@ export default function VideoStage({ status, running, error, count, projectName,
                   <button
                     disabled={running}
                     onClick={() => onExport(null)}
-                    className="rounded-md border border-line px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-40"
+                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-[10px] font-semibold tracking-[0.1em] text-white/75 uppercase transition hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white disabled:opacity-40"
                   >
                     Export all {drafts}
                   </button>
@@ -162,9 +172,9 @@ export default function VideoStage({ status, running, error, count, projectName,
             <a
               href={video.url}
               download={`${projectName} v${video.number}.mp4`}
-              className="flex items-center justify-center gap-2 rounded-md bg-ink px-4 py-2 text-sm font-medium text-bg hover:bg-white"
+              className="flex items-center justify-center gap-2 rounded-full bg-white px-4 py-2 text-[10px] font-semibold tracking-[0.14em] text-black uppercase transition hover:bg-zinc-200"
             >
-              <Download size={16} aria-hidden />
+              <Download size={14} aria-hidden />
               Download v{video.number} ({Math.round(video.size / 1e6)} MB)
             </a>
             )}
@@ -172,34 +182,34 @@ export default function VideoStage({ status, running, error, count, projectName,
               <button
                 aria-expanded={swapping}
                 onClick={() => setSwapping(!swapping)}
-                className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink"
+                className="flex items-center gap-2 text-xs text-white/45 transition hover:text-white"
               >
-                <ArrowLeftRight size={16} aria-hidden />
+                <ArrowLeftRight size={14} aria-hidden />
                 Swap a clip
               </button>
             )}
             {!IN_BROWSER && <button
               onClick={() => onReveal(video.number)}
-              className="hidden items-center gap-2 text-sm text-zinc-400 hover:text-ink md:flex"
+              className="hidden items-center gap-2 text-xs text-white/45 transition hover:text-white md:flex"
             >
-              <FolderOpen size={16} aria-hidden />
+              <FolderOpen size={14} aria-hidden />
               Show in Finder
             </button>}
             {IN_BROWSER && !video.draft && 'share' in navigator && (
               <button
                 onClick={() => share(video.url, `${projectName} v${video.number}.mp4`)}
-                className="flex items-center gap-2 text-sm text-zinc-400 hover:text-ink md:hidden"
+                className="flex items-center gap-2 text-xs text-white/45 transition hover:text-white md:hidden"
               >
-                <Share size={16} aria-hidden />
+                <Share size={14} aria-hidden />
                 Share or save to Photos
               </button>
             )}
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-400">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-white/45">
               <input
                 type="checkbox"
                 checked={showZones}
                 onChange={(e) => setShowZones(e.target.checked)}
-                className="size-4 accent-accent"
+                className="size-4 accent-white"
               />
               Show TikTok/Reels safe zones
             </label>

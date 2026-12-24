@@ -361,6 +361,15 @@ def get_thumbnail(clip_id: str) -> FileResponse:
     return FileResponse(clips.thumb_path(require_clip(clip_id)["id"]))
 
 
+@api.get("/clips/{clip_id}/preview")
+def get_preview(clip_id: str) -> FileResponse:
+    """A playable copy for the live preview. Made the first time it is asked for."""
+    try:
+        return FileResponse(clips.ensure_preview(require_clip(clip_id)), media_type="video/mp4")
+    except clips.ClipError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @api.delete("/clips/{clip_id}")
 def delete_clip(clip_id: str) -> dict:
     clips.remove_clip(require_clip(clip_id))
@@ -430,6 +439,40 @@ def delete_board(board_id: str) -> dict:
 
 class ClipChoice(BaseModel):
     excluded: list[str]
+
+
+class Shot(BaseModel):
+    clip: str
+    start: float = Field(ge=0)
+
+
+class Variation(BaseModel):
+    hook: str = Field("", max_length=120)
+    look: str
+    shots: list[Shot]
+
+
+class Variations(BaseModel):
+    variations: list[Variation] = Field(max_length=50)
+    active: int = Field(0, ge=0)
+
+
+@api.put("/projects/{project_id}/variations")
+def save_variations(project_id: str, body: Variations) -> dict:
+    """The versions on screen, so a render matches the preview."""
+    require_project(project_id)
+    looks = set(complete({})["caption_styles"]) | {
+        "bold", "minimal", "karaoke", "neon", "label", "poster",
+        "film", "marker", "signal", "wire", "typed",
+    }
+    saved = []
+    for item in body.variations:
+        if item.look not in looks:
+            raise HTTPException(422, "Unknown caption style.")
+        saved.append(item.model_dump())
+    active = min(body.active, max(0, len(saved) - 1))
+    store.update_project(project_id, {"variations": saved, "active_variation": active})
+    return {"variations": saved, "active": active}
 
 
 @api.put("/projects/{project_id}/clips")

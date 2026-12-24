@@ -1,10 +1,53 @@
 // Speech recognition in the browser. The model is downloaded once; the song never leaves the device.
 import { pipeline, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers'
 
-type Request = { audio: Float32Array; model: 'base' | 'small' }
-type Chunk = { text: string; timestamp: [number, number | null] }
+export type WorkerModel = 'tiny' | 'base' | 'small'
+type Phase = 'download' | 'init' | 'detect' | 'transcribe' | 'done'
+type Device = 'webgpu' | 'wasm'
 
-const loaded = new Map<string, Promise<AutomaticSpeechRecognitionPipeline>>()
+type TranscribeRequest = {
+  id?: number
+  type?: 'transcribe'
+  audio: Float32Array
+  model: WorkerModel
+}
+type ControlRequest = { type: 'cancel'; id?: number } | { type: 'dispose' }
+type Request = TranscribeRequest | ControlRequest
+
+type RawChunk = { text?: string; timestamp?: [number | null, number | null] }
+type TimedWord = { word: string; start: number; end: number }
+
+const RATE = 16000
+const WINDOW = 30 // seconds the model hears at once
+const SILENCE_RMS = 0.008
+const MAX_SILENT_GAIN = 6
+
+const MODEL_IDS: Record<WorkerModel, string> = {
+  tiny: 'onnx-community/whisper-tiny_timestamped',
+  base: 'onnx-community/whisper-base_timestamped',
+  small: 'onnx-community/whisper-small_timestamped',
+}
+
+// Common Whisper hallucinations on songs, intros, and heavy instrumentals.
+const ARTIFACT_LINE =
+  /^(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+|♫+|thank(?:s| you)(?: so much| very much)?(?: for (?:watching|listening))?\.?|please subscribe\.?|subscribe(?: to my channel)?\.?|subtitles? by .*|captions? by .*|transcribed by .*|www\.[^\s]+|https?:\/\/[^\s]+|amara\.org|mbc news|music|applause|laughter|instrumental|silence)$/i
+
+let cached: {
+  key: string
+  device: Device
+  promise: Promise<AutomaticSpeechRecognitionPipeline>
+} | null = null
+let activeCancelId: number | null = null
+let cancelAll = false
+
+function emitProgress(id: number | undefined, phase: Phase, progress: number, step: string, device?: Device) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(progress) ? Math.round(progress) : 0))
+  self.postMessage({ id, phase, progress: clamped, step, device })
+}
+
+function isCancelled(id: number | undefined): boolean {
+  return cancelAll || (id !== undefined && activeCancelId === id)
+}
 
 /**
  * This version of the library times each word by the attention of its own step, but
@@ -12,80 +55,410 @@ const loaded = new Map<string, Promise<AutomaticSpeechRecognitionPipeline>>()
  * every word starts when it should end.
  */
 function fixTiming(transcriber: AutomaticSpeechRecognitionPipeline) {
-  const model = transcriber.model as unknown as { _extract_token_timestamps(...args: unknown[]): { data: Float32Array } }
+  const model = transcriber.model as unknown as {
+    _extract_token_timestamps?: (...args: unknown[]) => { data: Float32Array; dims?: number[] }
+  }
+  if (typeof model._extract_token_timestamps !== 'function') return transcriber
   const extract = model._extract_token_timestamps.bind(model)
   model._extract_token_timestamps = (...args) => {
     const times = extract(...args)
-    times.data.copyWithin(1, 0)
+    const data = times?.data
+    if (data && data.length > 1) {
+      const rows = times.dims?.[0] ?? 1
+      const cols = rows > 1 ? Math.floor(data.length / rows) : data.length
+      if (cols > 1) {
+        for (let r = 0; r < rows; r++) {
+          const offset = r * cols
+          data.copyWithin(offset + 1, offset, offset + cols - 1)
+        }
+      }
+    }
     return times
   }
   return transcriber
 }
 
-async function load(model: string): Promise<AutomaticSpeechRecognitionPipeline> {
-  const progress_callback = (info: { status: string; progress?: number }) => {
-    if (info.status === 'progress_total') self.postMessage({ step: `Downloading once… ${Math.round(info.progress ?? 0)}%` })
+async function disposeCached() {
+  if (!cached) return
+  const entry = cached
+  cached = null
+  try {
+    const pipe = await entry.promise
+    await pipe.dispose?.()
+  } catch {
+    // Ignore errors while tearing down a failed or already-disposed session.
   }
-  const name = `onnx-community/whisper-${model}_timestamped`
-  const gpu = 'gpu' in navigator && (await (navigator.gpu as { requestAdapter(): Promise<unknown> }).requestAdapter().catch(() => null))
-  if (gpu) {
-    try {
-      return await pipeline('automatic-speech-recognition', name, {
-        device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, progress_callback,
-      })
-    } catch (e) {
-      console.warn('Graphics card not usable for lyrics, using the processor', e)
+}
+
+function friendlyLoadError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/fetch|network|offline|failed to load|status|timeout|err_/i.test(message)) {
+    return new Error("The lyrics model couldn't be downloaded. Check your internet connection, then try again.")
+  }
+  if (/memory|oom|allocation|buffer/i.test(message)) {
+    return new Error('Not enough memory to load this model. Try a smaller model (Tiny or Base).')
+  }
+  return new Error(`Could not initialize the lyrics model: ${message}`)
+}
+
+async function hasWebGpu(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) return false
+  try {
+    const adapter = await (navigator.gpu as { requestAdapter(): Promise<unknown> }).requestAdapter()
+    return Boolean(adapter)
+  } catch {
+    return false
+  }
+}
+
+async function loadPipeline(
+  model: WorkerModel,
+  id: number | undefined,
+  forceWasm = false,
+): Promise<{ transcriber: AutomaticSpeechRecognitionPipeline; device: Device }> {
+  const name = MODEL_IDS[model] ?? MODEL_IDS.base
+  let device: Device = !forceWasm && (await hasWebGpu()) ? 'webgpu' : 'wasm'
+  const progress_callback = (info: { status: string; progress?: number; file?: string }) => {
+    if (info.status === 'progress_total') {
+      const pct = Number.isFinite(info.progress) ? Math.round(info.progress!) : 0
+      if (pct >= 100) {
+        emitProgress(id, 'init', 96, `Loading ${model} model into memory…`, device)
+      } else {
+        emitProgress(id, 'download', pct, `Downloading ${model} model… ${pct}%`, device)
+      }
+    } else if (info.status === 'initiate' && info.file?.endsWith('.onnx')) {
+      emitProgress(id, 'download', 2, `Preparing ${model} model…`, device)
+    } else if (info.status === 'ready') {
+      emitProgress(id, 'init', 100, `Model ready (${device === 'webgpu' ? 'WebGPU' : 'CPU'})`, device)
     }
   }
-  return pipeline('automatic-speech-recognition', name, { device: 'wasm', dtype: 'q8', progress_callback })
-}
 
-const RATE = 16000
-const WINDOW = 30 // seconds the model hears at once
-
-/** Whisper's own guess at the language, from the middle of the song where there's likely singing. */
-async function detectLanguage(transcriber: AutomaticSpeechRecognitionPipeline, audio: Float32Array): Promise<string> {
-  const start = Math.max(0, Math.floor((audio.length - WINDOW * RATE) / 2))
-  const { input_features } = await transcriber.processor(audio.subarray(start, start + WINDOW * RATE))
-  const begin = transcriber.tokenizer.convert_tokens_to_ids(['<|startoftranscript|>'])[0]
-  const output = await transcriber.model.generate({
-    inputs: input_features, decoder_input_ids: [[begin]], max_new_tokens: 1,
-  } as never)
-  const token = transcriber.tokenizer.decode((output as { tolist(): bigint[][] }).tolist()[0].slice(-1), { skip_special_tokens: false })
-  return /^<\|([a-z]{2,3})\|>$/.exec(token)?.[1] ?? 'en'
-}
-
-async function listen(transcriber: AutomaticSpeechRecognitionPipeline, audio: Float32Array) {
-  const language = await detectLanguage(transcriber, audio)
-  const length = audio.length / RATE
-  const words: { word: string; start: number; end: number }[] = []
-  for (let at = 0; at < length - 0.1; ) {
-    self.postMessage({ step: `Listening… ${Math.round((100 * at) / length)}%` })
-    const part = audio.slice(Math.round(at * RATE), Math.round((at + WINDOW) * RATE))
-    const result = await transcriber(part, { return_timestamps: 'word', language, task: 'transcribe' })
-    const chunks = ((Array.isArray(result) ? result[0] : result).chunks ?? []) as unknown as Chunk[]
-    const last = at + WINDOW >= length
-    // The final word may be cut off, so the next part starts with it.
-    const heard = chunks
-      .map(({ text, timestamp: [start, end] }) => ({ word: text, start, end: end ?? start + 0.3 }))
-      .filter((w) => last || w.end < WINDOW - 1)
-    words.push(...heard.map((w) => ({ ...w, start: w.start + at, end: w.end + at })))
-    const until = heard.at(-1)?.end ?? 0
-    at += last ? WINDOW : until > WINDOW / 2 ? until : WINDOW - 1
+  if (device === 'webgpu') {
+    try {
+      const pipe = await pipeline('automatic-speech-recognition', name, {
+        device: 'webgpu',
+        dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
+        progress_callback,
+      })
+      return { transcriber: fixTiming(pipe), device }
+    } catch (e) {
+      console.warn('WebGPU unavailable for lyrics, falling back to WASM CPU', e)
+      device = 'wasm'
+      emitProgress(id, 'init', 10, 'Switching to CPU mode…', device)
+    }
   }
+
+  const pipe = await pipeline('automatic-speech-recognition', name, {
+    device: 'wasm',
+    dtype: 'q8',
+    progress_callback,
+  })
+  return { transcriber: fixTiming(pipe), device: 'wasm' }
+}
+
+async function getTranscriber(
+  model: WorkerModel,
+  id: number | undefined,
+  forceWasm = false,
+): Promise<{ transcriber: AutomaticSpeechRecognitionPipeline; device: Device }> {
+  const key = `${model}:${forceWasm ? 'wasm' : 'auto'}`
+  if (cached && cached.key !== key) {
+    await disposeCached()
+  }
+  if (!cached) {
+    let resolvedDevice: Device = forceWasm ? 'wasm' : 'webgpu'
+    const promise = loadPipeline(model, id, forceWasm).then((res) => {
+      resolvedDevice = res.device
+      if (cached && cached.promise === promise) cached.device = res.device
+      return res.transcriber
+    })
+    cached = { key, device: resolvedDevice, promise }
+  }
+  try {
+    const transcriber = await cached.promise
+    return { transcriber, device: cached.device }
+  } catch (e) {
+    cached = null
+    console.error(e)
+    throw friendlyLoadError(e)
+  }
+}
+
+/**
+ * Remove DC offset, apply a gentle 60 Hz high-pass filter to tame 808/sub-bass rumble
+ * that swamps Whisper's mel bins, and lift very quiet tracks slightly.
+ */
+function preprocessAudio(input: Float32Array): Float32Array {
+  if (!input.length) return input
+  let mean = 0
+  for (let i = 0; i < input.length; i++) mean += input[i]
+  mean /= input.length
+
+  const out = new Float32Array(input.length)
+  // Single-pole ~60 Hz high-pass at 16 kHz.
+  const rc = 1 / (2 * Math.PI * 60)
+  const dt = 1 / RATE
+  const alpha = rc / (rc + dt)
+  let prevX = 0
+  let prevY = 0
+  let peak = 0
+  for (let i = 0; i < input.length; i++) {
+    const x = input[i] - mean
+    const y = alpha * (prevY + x - prevX)
+    prevX = x
+    prevY = y
+    out[i] = y
+    const abs = y < 0 ? -y : y
+    if (abs > peak) peak = abs
+  }
+
+  if (peak > 0.005 && peak < 0.25) {
+    const gain = Math.min(MAX_SILENT_GAIN, 0.7 / peak)
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(-1, Math.min(1, out[i] * gain))
+  }
+  return out
+}
+
+function rms(samples: Float32Array): number {
+  if (!samples.length) return 0
+  let sum = 0
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+  return Math.sqrt(sum / samples.length)
+}
+
+/**
+ * Pick the 30s window most likely to contain singing rather than an intro or silence.
+ * Scores mid-band activity (approximated via first-difference energy vs raw energy).
+ */
+function findVocalWindowStart(audio: Float32Array): number {
+  const winLen = WINDOW * RATE
+  if (audio.length <= winLen) return 0
+  const hop = 5 * RATE
+  let bestStart = Math.floor((audio.length - winLen) / 2)
+  let bestScore = -1
+  for (let start = 0; start <= audio.length - winLen; start += hop) {
+    const end = start + winLen
+    let energy = 0
+    let midDiff = 0
+    // Sample every 4th point for instant scoring (< 2ms on a 4-minute song).
+    for (let i = start + 4; i < end; i += 4) {
+      const s = audio[i]
+      energy += s * s
+      const d = s - audio[i - 4]
+      midDiff += d * d
+    }
+    const count = (end - start) / 4
+    const level = Math.sqrt(energy / count)
+    if (level < SILENCE_RMS) continue
+    // Mid/high energy scaled against overall loudness favors vocal regions over sub-bass breaks.
+    const vocalScore = Math.sqrt(midDiff / count) * Math.min(1, level / 0.12)
+    if (vocalScore > bestScore) {
+      bestScore = vocalScore
+      bestStart = start
+    }
+  }
+  return bestStart
+}
+
+/** Whisper's own guess at the language, from the strongest vocal-energy window. */
+async function detectLanguage(
+  transcriber: AutomaticSpeechRecognitionPipeline,
+  audio: Float32Array,
+): Promise<string> {
+  const start = findVocalWindowStart(audio)
+  const slice = audio.subarray(start, Math.min(audio.length, start + WINDOW * RATE))
+  if (rms(slice) < SILENCE_RMS) return 'en'
+
+  let inputFeatures: ({ dispose?: () => void } & unknown) | null = null
+  let output: ({ tolist(): bigint[][]; dispose?: () => void } & unknown) | null = null
+  try {
+    const processed = (await transcriber.processor(slice)) as { input_features: { dispose?: () => void } }
+    inputFeatures = processed.input_features
+    const begin = transcriber.tokenizer.convert_tokens_to_ids(['<|startoftranscript|>'])[0]
+    output = (await transcriber.model.generate({
+      inputs: inputFeatures,
+      decoder_input_ids: [[begin]],
+      max_new_tokens: 1,
+    } as never)) as { tolist(): bigint[][]; dispose?: () => void }
+    const token = transcriber.tokenizer.decode(output.tolist()[0].slice(-1), { skip_special_tokens: false })
+    return /^<\|([a-z]{2,3})\|>$/.exec(token)?.[1] ?? 'en'
+  } catch (e) {
+    console.warn('Language detection failed, defaulting to English', e)
+    return 'en'
+  } finally {
+    inputFeatures?.dispose?.()
+    output?.dispose?.()
+  }
+}
+
+function isHallucinationWord(raw: string): boolean {
+  const cleaned = raw.trim().replace(/[♪♫]+/g, '').trim()
+  if (!cleaned) return true
+  if (ARTIFACT_LINE.test(cleaned)) return true
+  // Filter standalone brackets like "[Music" or "applause]" emitted per-word.
+  if (/^[\[\](*]+[A-Za-z0-9_.\s-]*[\]\])*$/.test(cleaned) && /[\[\]()]/.test(cleaned)) return true
+  return false
+}
+
+function normalizeToken(word: string): string {
+  return word.toLowerCase().replace(/[^a-z0-9']+/g, '')
+}
+
+function filterWindowWords(rawWords: TimedWord[]): TimedWord[] {
+  const kept: TimedWord[] = []
+  // Check full-window text for classic Whisper outro/music hallucinations.
+  const full = rawWords.map((w) => w.word.trim()).join(' ').trim()
+  if (!full || ARTIFACT_LINE.test(full)) return []
+
+  let repeatCount = 0
+  let lastNorm = ''
+  for (const w of rawWords) {
+    const text = w.word.replace(/[♪♫]+/g, '').trim()
+    if (!text || isHallucinationWord(text)) continue
+    if (!Number.isFinite(w.start)) continue
+    const start = Math.max(0, w.start)
+    const end = Number.isFinite(w.end) && w.end > start ? w.end : start + 0.3
+    const norm = normalizeToken(text)
+    if (norm && norm === lastNorm) {
+      repeatCount++
+      // Collapse runaway Whisper loops (same word 5+ times in a row very tightly packed).
+      const prev = kept.at(-1)
+      if (repeatCount >= 4 && prev && start - prev.start < 0.4) continue
+    } else {
+      repeatCount = 0
+      lastNorm = norm
+    }
+    kept.push({ word: text, start, end })
+  }
+  return kept
+}
+
+async function listen(
+  transcriber: AutomaticSpeechRecognitionPipeline,
+  audio: Float32Array,
+  id: number | undefined,
+  device: Device,
+): Promise<TimedWord[] | null> {
+  if (isCancelled(id)) return null
+  emitProgress(id, 'detect', 5, 'Detecting song language…', device)
+  const language = await detectLanguage(transcriber, audio)
+  if (isCancelled(id)) return null
+
+  const length = audio.length / RATE
+  const words: TimedWord[] = []
+  for (let at = 0; at < length - 0.1; ) {
+    if (isCancelled(id)) return null
+    const pct = Math.min(99, Math.max(5, Math.round((100 * at) / Math.max(length, 0.1))))
+    emitProgress(id, 'transcribe', pct, `Listening… ${pct}%`, device)
+
+    const sliceStart = Math.round(at * RATE)
+    const sliceEnd = Math.min(audio.length, Math.round((at + WINDOW) * RATE))
+    const part = audio.slice(sliceStart, sliceEnd)
+    const last = at + WINDOW >= length
+
+    // Skip near-silent instrumental/blank windows to save time and avoid hallucinations.
+    if (rms(part) < SILENCE_RMS) {
+      at += last ? WINDOW : WINDOW - 1
+      continue
+    }
+
+    const result = await transcriber(part, {
+      return_timestamps: 'word',
+      language,
+      task: 'transcribe',
+      repetition_penalty: 1.08,
+    })
+    if (isCancelled(id)) return null
+
+    const chunks = ((Array.isArray(result) ? result[0] : result).chunks ?? []) as unknown as RawChunk[]
+    const windowDuration = part.length / RATE
+    // The final word near a window cut may be truncated, so re-hear it in the next window.
+    const mapped = chunks
+      .map((chunk): TimedWord | null => {
+        const ts = chunk.timestamp
+        if (!ts || !Number.isFinite(ts[0])) return null
+        const s = Math.max(0, Number(ts[0]))
+        const e = Number.isFinite(ts[1]) && Number(ts[1]) > s ? Number(ts[1]) : Math.min(windowDuration, s + 0.3)
+        return { word: String(chunk.text ?? ''), start: s, end: e }
+      })
+      .filter((w): w is TimedWord => w !== null && (last || w.end < WINDOW - 1))
+
+    const heard = filterWindowWords(mapped)
+    for (const w of heard) {
+      const shifted: TimedWord = { word: w.word, start: w.start + at, end: w.end + at }
+      const prev = words.at(-1)
+      // Deduplicate boundary word echoed across overlapping windows.
+      if (
+        prev &&
+        normalizeToken(prev.word) === normalizeToken(shifted.word) &&
+        Math.abs(shifted.start - prev.start) < 0.14
+      ) {
+        continue
+      }
+      words.push(shifted)
+    }
+
+    const rawUntil = heard.at(-1)?.end ?? 0
+    const safeAdvance = last
+      ? WINDOW
+      : Number.isFinite(rawUntil) && rawUntil > WINDOW / 2
+        ? Math.min(WINDOW - 0.5, Math.max(1, rawUntil))
+        : WINDOW - 1
+    at += safeAdvance
+  }
+  emitProgress(id, 'done', 100, 'Cleaning up timings…', device)
   return words
 }
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
+  if ('type' in data && data.type === 'cancel') {
+    if (data.id !== undefined) activeCancelId = data.id
+    else cancelAll = true
+    return
+  }
+  if ('type' in data && data.type === 'dispose') {
+    cancelAll = true
+    await disposeCached()
+    return
+  }
+
+  const req = data as TranscribeRequest
+  const id = req.id
+  cancelAll = false
+  if (id !== undefined && activeCancelId === id) activeCancelId = null
+
   try {
-    if (!loaded.has(data.model)) loaded.set(data.model, load(data.model).then(fixTiming))
-    const transcriber = await loaded.get(data.model)!.catch((e) => {
-      loaded.delete(data.model)
-      console.error(e)
-      throw new Error("The lyrics model couldn't be downloaded. Check your internet connection, then try again.")
-    })
-    self.postMessage({ words: await listen(transcriber, data.audio) })
+    const audio = preprocessAudio(req.audio)
+    let { transcriber, device } = await getTranscriber(req.model, id, false)
+    if (isCancelled(id)) {
+      self.postMessage({ id, cancelled: true })
+      return
+    }
+
+    let words: TimedWord[] | null
+    try {
+      words = await listen(transcriber, audio, id, device)
+    } catch (e) {
+      // If WebGPU succeeded at load time but crashed during inference, retry transparently on WASM.
+      if (device === 'webgpu' && !isCancelled(id)) {
+        console.warn('WebGPU inference failed, retrying on CPU WASM', e)
+        emitProgress(id, 'init', 10, 'Graphics card error — retrying on CPU…', 'wasm')
+        await disposeCached()
+        const fallback = await getTranscriber(req.model, id, true)
+        transcriber = fallback.transcriber
+        device = fallback.device
+        words = await listen(transcriber, audio, id, device)
+      } else {
+        throw e
+      }
+    }
+
+    if (words === null || isCancelled(id)) {
+      self.postMessage({ id, cancelled: true })
+      return
+    }
+    self.postMessage({ id, words })
   } catch (e) {
-    self.postMessage({ error: e instanceof Error ? e.message : String(e) })
+    self.postMessage({ id, error: e instanceof Error ? e.message : String(e) })
   }
 }

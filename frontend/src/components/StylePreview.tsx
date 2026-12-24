@@ -138,7 +138,7 @@ export default function StylePreview({ style, look, hook, bpm }: Props) {
             fontFamily: `"${caption.cssFont}", sans-serif`,
             fontWeight: caption.weight,
             fontStyle: caption.italic ? 'italic' : undefined,
-            fontStretch: look === 'poster' ? 'condensed' : undefined,
+            fontStretch: look === 'bold' ? 'condensed' : undefined,
             textTransform: caption.upper ? 'uppercase' : undefined,
             ...lineLook(caption.effect, caption.outline, caption.shadow, style.accent),
           }}

@@ -7,8 +7,8 @@ import Templates from './Templates'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-3 border-b border-line pb-5 last:border-0">
-      <h2 className="text-sm font-medium">{title}</h2>
+    <section className="space-y-3 border-b border-white/[0.08] pb-5 last:border-0">
+      <h2 className="text-[9px] font-semibold tracking-[0.28em] text-white/55 uppercase">{title}</h2>
       {children}
     </section>
   )
@@ -23,14 +23,14 @@ type ChoiceProps<T> = {
 
 function Choice<T extends string | number>({ label, value, options, onChange }: ChoiceProps<T>) {
   return (
-    <div role="group" aria-label={label} className="flex gap-2">
+    <div role="group" aria-label={label} className="flex rounded-lg border border-white/[0.08] bg-[#0f0f0f] p-[2px]">
       {options.map((option) => (
         <button
           key={option.value}
           aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
-          className={`flex-1 rounded-md border px-2 py-2 text-sm whitespace-nowrap ${
-            option.value === value ? 'border-accent text-accent' : 'border-line hover:bg-white/5'
+          className={`flex-1 rounded-[6px] px-1.5 py-1.5 text-[9px] font-semibold tracking-[0.12em] whitespace-nowrap uppercase transition ${
+            option.value === value ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/65'
           }`}
         >
           {option.label}
@@ -53,11 +53,11 @@ function Slider({ label, value, min, max, unit, onChange }: SliderProps) {
   const id = useId()
   return (
     <div>
-      <div className="flex justify-between text-sm">
-        <label htmlFor={id} className="text-zinc-400">
+      <div className="flex justify-between text-xs">
+        <label htmlFor={id} className="text-white/45">
           {label}
         </label>
-        <span className="tabular-nums">
+        <span className="text-white/75 tabular-nums">
           {value}
           {unit}
         </span>
@@ -69,7 +69,7 @@ function Slider({ label, value, min, max, unit, onChange }: SliderProps) {
         max={max}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="mt-1 w-full accent-accent"
+        className="viryl-range mt-2 w-full cursor-pointer"
       />
     </div>
   )
@@ -79,18 +79,28 @@ type ToggleProps = { label: string; hint: string; checked: boolean; onChange: (o
 
 function Toggle({ label, hint, checked, onChange }: ToggleProps) {
   return (
-    <label className="flex cursor-pointer items-start gap-3 text-sm">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 size-4 accent-accent"
-      />
-      <span>
-        {label}
-        <span className="block text-xs text-zinc-400">{hint}</span>
-      </span>
-    </label>
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <span className="block text-xs font-medium text-white/85">{label}</span>
+        <span className="block text-[11px] text-white/45">{hint}</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={`relative mt-0.5 h-[15px] w-[28px] shrink-0 rounded-full transition-colors ${
+          checked ? 'bg-white/60' : 'bg-white/[0.14]'
+        }`}
+      >
+        <span
+          className={`absolute top-[2.5px] size-[10px] rounded-full transition-[left,background-color] ${
+            checked ? 'left-[15px] bg-[#111]' : 'left-[2.5px] bg-white/45'
+          }`}
+        />
+      </button>
+    </div>
   )
 }
 
@@ -100,14 +110,14 @@ function ColorPicker({ label, value, onChange }: ColorProps) {
   const [text, setText] = useState(value)
   useEffect(() => setText(value), [value])
   return (
-    <div className="flex items-center gap-3 text-sm">
-      <span className="flex-1 text-zinc-400">{label}</span>
+    <div className="flex items-center gap-3 text-xs">
+      <span className="flex-1 text-white/45">{label}</span>
       <input
         type="color"
         aria-label={`Pick ${label.toLowerCase()}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-10 cursor-pointer rounded border border-line bg-transparent"
+        className="h-7 w-9 cursor-pointer rounded-lg border border-white/[0.08] bg-white/[0.03] p-0.5"
       />
       <input
         aria-label={`${label} hex code`}
@@ -120,7 +130,7 @@ function ColorPicker({ label, value, onChange }: ColorProps) {
           if (/^#[0-9a-f]{6}$/.test(hex)) onChange(hex)
         }}
         onBlur={() => setText(value)}
-        className="w-22 rounded-md border border-line bg-bg px-2 py-1.5 tabular-nums"
+        className="w-22 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1 font-mono text-[11px] text-white/85 tabular-nums focus:border-white/30 focus:outline-none"
       />
     </div>
   )
@@ -173,15 +183,16 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
           label="Cut every"
           value={style.cut_density}
           options={[
+            { value: '0.5', label: 'Half' },
             { value: '1', label: '1 beat' },
             { value: '2', label: '2 beats' },
-            { value: '4', label: '4 beats' },
+            { value: '4', label: 'Bar' },
             { value: 'dynamic', label: 'Energy' },
           ]}
           onChange={(cut_density) => set({ cut_density })}
         />
         {style.cut_density === 'dynamic' && (
-          <p className="text-xs text-zinc-400">Cuts faster in loud parts and slower in quiet ones.</p>
+          <p className="text-xs text-white/45">Cuts faster in loud parts and slower in quiet ones.</p>
         )}
       </Section>
 
@@ -210,7 +221,7 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
               value={hook}
               onFocus={() => onHookShown(i)}
               onChange={(e) => setHooks(hooks.map((h, j) => (j === i ? e.target.value : h)))}
-              className="w-full resize-none rounded-md border border-line bg-bg py-2 pr-9 pl-3 text-sm placeholder:text-zinc-400"
+              className="w-full resize-none rounded-lg border border-white/[0.08] bg-white/[0.03] py-2 pr-9 pl-3 text-[11px] leading-snug text-white/75 outline-none placeholder:text-white/25 focus:border-white/25"
             />
             {hooks.length > 1 && (
               <button
@@ -219,7 +230,7 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
                   setHooks(hooks.filter((_, j) => j !== i))
                   onHookShown(0)
                 }}
-                className="absolute top-1.5 right-1.5 rounded p-1 text-zinc-400 hover:bg-white/5 hover:text-ink"
+                className="absolute top-1.5 right-1.5 rounded p-1 text-white/45 transition hover:bg-white/[0.06] hover:text-white"
               >
                 <X size={14} aria-hidden />
               </button>
@@ -232,14 +243,14 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
               setHooks([...hooks, ''])
               onHookShown(hooks.length)
             }}
-            className="flex items-center gap-1.5 text-sm text-accent hover:brightness-110"
+            className="flex items-center gap-1.5 text-xs font-medium text-white/80 transition hover:text-white"
           >
             <Plus size={14} aria-hidden />
             Add another hook
           </button>
         )}
         {usedHooks > 1 && (
-          <p className="text-xs text-zinc-400">
+          <p className="text-xs text-white/45">
             {usedHooks > style.variant_count
               ? `Only the first ${style.variant_count} of your ${usedHooks} hooks will be used. Generate more videos to use them all.`
               : 'Each video uses the next hook in the list.'}
@@ -266,21 +277,21 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
       </Section>
 
       <Section title="Captions">
-        <div role="group" aria-label="Caption styles" className="grid grid-cols-3 gap-2">
+        <div role="group" aria-label="Caption styles" className="grid grid-cols-3 gap-1.5">
           {LOOKS.map(({ value, label }) => (
             <button
               key={value}
               aria-pressed={looks.includes(value)}
               onClick={() => toggleLook(value)}
-              className={`rounded-md border px-2 py-2 text-sm whitespace-nowrap ${
-                looks.includes(value) ? 'border-accent text-accent' : 'border-line hover:bg-white/5'
+              className={`rounded-lg border px-2 py-1.5 text-[10px] font-medium whitespace-nowrap transition viryl-style-block ${
+                looks.includes(value) ? 'viryl-style-block-selected text-white' : 'viryl-style-block-default'
               }`}
             >
               {label}
             </button>
           ))}
         </div>
-        <p className="text-xs text-zinc-400">
+        <p className="text-xs text-white/45">
           {looks.length > 1 ? 'Your videos take turns through these styles.' : 'Pick more than one to mix styles across your videos.'}
         </p>
         <ColorPicker
@@ -357,7 +368,7 @@ export default function StyleTab({ style, cover, onCover, onChange, onHookShown,
               placeholder="Text under the art, like Out now"
               value={style.ending_text}
               onChange={(e) => set({ ending_text: e.target.value })}
-              className="w-full rounded-md border border-line bg-bg px-3 py-2 text-sm placeholder:text-zinc-400"
+              className="w-full rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-white/85 placeholder:text-white/25 focus:border-white/25 focus:outline-none"
             />
             <Slider
               label="Length"

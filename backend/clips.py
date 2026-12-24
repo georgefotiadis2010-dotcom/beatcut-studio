@@ -37,6 +37,46 @@ def thumb_path(clip_id: str) -> Path:
     return config.THUMBS_DIR / f"{clip_id}.jpg"
 
 
+def preview_path(clip_id: str) -> Path:
+    return config.PREVIEWS_DIR / f"{clip_id}.mp4"
+
+
+_preview_lock = threading.Lock()
+
+
+def ensure_preview(clip: dict) -> Path:
+    """A small H.264 copy the page can play. The original file is left alone."""
+    source = clip_path(clip)
+    out = preview_path(clip["id"])
+    if out.is_file() and out.stat().st_mtime >= source.stat().st_mtime:
+        return out
+    with _preview_lock:
+        if out.is_file() and out.stat().st_mtime >= source.stat().st_mtime:
+            return out
+        config.PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+        partial = out.with_suffix(".partial.mp4")
+        filters = ["scale=-2:960", "fps=30"]
+        if clip.get("hdr"):
+            filters = [
+                "scale=-2:960",
+                "setparams=color_primaries=bt2020:colorspace=bt2020nc:range=tv",
+                "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709",
+                "tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv",
+                "fps=30",
+            ]
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source),
+             "-an", "-vf", ",".join(filters), "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(partial)],
+            capture_output=True,
+        )
+        if result.returncode != 0 or not partial.is_file():
+            partial.unlink(missing_ok=True)
+            raise ClipError("This clip couldn't be prepared for preview.")
+        partial.replace(out)
+        return out
+
+
 def probe(path: Path) -> dict:
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
@@ -137,6 +177,7 @@ def add_clip(clip_id: str, path: Path, name: str, tag: str, source: str) -> dict
 def remove_clip(clip: dict) -> None:
     clip_path(clip).unlink(missing_ok=True)
     thumb_path(clip["id"]).unlink(missing_ok=True)
+    preview_path(clip["id"]).unlink(missing_ok=True)
     store.delete_clip(clip["id"])
 
 

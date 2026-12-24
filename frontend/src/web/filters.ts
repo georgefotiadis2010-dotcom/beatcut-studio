@@ -1,0 +1,1481 @@
+// Real WebGL2 multi-pass video filter engine matching the real Viryl Studio screen recording
+// (ORIGINAL, DOTS, GOD RAYS, MONITOR, B&W) plus FILM and PHOSPHOR CRT studio modes, with a
+// high-craft Canvas2D fallback for zero black frames.
+// Used identically by both LivePreview.tsx and WebCodecs MP4 export (web/render.ts).
+
+export type ActiveVideoFilter =
+  | 'none'
+  | 'dots'
+  | 'godrays'
+  | 'monitor'
+  | 'bw'
+  | 'film'
+  | 'phosphor'
+
+export type LegacyVideoFilter =
+  | 'mono'
+  | 'noir'
+  | 'vhs'
+  | 'warm'
+  | 'cool'
+  | 'dream'
+  | 'fade'
+  | 'punch'
+  | 'sepia'
+
+export type VideoFilter = ActiveVideoFilter | LegacyVideoFilter
+
+export type DotsColorMode = 'white' | 'color'
+export type MonitorScheme = 'blue' | 'ice' | 'amber' | 'cyan' | 'pink' | 'rgb'
+export type PhosphorScheme = 'green' | 'amber' | 'cyan' | 'pink' | 'blue' | 'mono'
+export type PhosphorMode = 'dot' | 'crt' | 'dither'
+export type PhosphorDensity = 'fine' | 'med' | 'bold'
+
+export type FilterDef = {
+  id: ActiveVideoFilter
+  label: string
+  /** Display name shown on the right of the FILTER header (empty for Original). */
+  activeLabel: string
+  /** True for filters directly observed in the real Viryl Studio recording. */
+  fromRecording?: boolean
+  /** CSS hint for lightweight thumbnail previews. */
+  css: string
+}
+
+/** Exact Viryl Studio carousel order: first 5 directly from recording, then 2 studio WebGL2 extras. */
+export const FILTER_PRESETS: FilterDef[] = [
+  { id: 'none', label: 'Original', activeLabel: '', fromRecording: true, css: 'none' },
+  { id: 'dots', label: 'Dots', activeLabel: 'dots', fromRecording: true, css: 'grayscale(1) contrast(1.45)' },
+  { id: 'godrays', label: 'God Rays', activeLabel: 'god rays', fromRecording: true, css: 'brightness(1.1) contrast(0.92)' },
+  { id: 'monitor', label: 'Monitor', activeLabel: 'monitor', fromRecording: true, css: 'saturate(0.85) contrast(1.15)' },
+  { id: 'bw', label: 'B&W', activeLabel: 'b&w', fromRecording: true, css: 'grayscale(1) contrast(1.22)' },
+  { id: 'film', label: 'Film', activeLabel: 'film', css: 'contrast(1.06) saturate(0.94)' },
+  { id: 'phosphor', label: 'Phosphor', activeLabel: 'phosphor', css: 'grayscale(1) contrast(1.38) brightness(0.92)' },
+]
+
+/** Backward-compatible exports used by earlier LookPanel drafts. */
+export const TREATMENT_FILTERS: FilterDef[] = FILTER_PRESETS.filter((f) =>
+  f.id === 'none' || f.id === 'bw' || f.id === 'film',
+)
+export const VIDEO_FILTERS: FilterDef[] = FILTER_PRESETS
+
+export const DOTS_COLOR_MODES: { id: DotsColorMode; label: string }[] = [
+  { id: 'white', label: 'White' },
+  { id: 'color', label: 'Color' },
+]
+
+export type MonitorSchemeDef = {
+  id: MonitorScheme
+  label: string
+  color: string
+  dark: string
+  mid: string
+  core: string
+  isRainbow?: boolean
+}
+
+/** Exact 6 MONITOR color swatches extracted from Viryl Studio recording (`crop_left_monitor.png`). */
+export const MONITOR_SCHEMES: MonitorSchemeDef[] = [
+  { id: 'blue', label: 'Royal Blue', color: '#284ffe', dark: '#080e26', mid: '#284ffe', core: '#b6c5ff' },
+  { id: 'ice', label: 'Ice Blue', color: '#b3c6fd', dark: '#0e1320', mid: '#8ca5ef', core: '#eef3ff' },
+  { id: 'amber', label: 'Amber', color: '#fda931', dark: '#1a1106', mid: '#f09422', core: '#ffe8bd' },
+  { id: 'cyan', label: 'Cyan', color: '#52d0fc', dark: '#07171f', mid: '#38bdf8', core: '#d4f6ff' },
+  { id: 'pink', label: 'Pink', color: '#fd51c0', dark: '#1d0816', mid: '#f042b4', core: '#ffd0ee' },
+  {
+    id: 'rgb',
+    label: 'Spectrum',
+    color: 'conic-gradient(#cb3541, #fda931, #75c92a, #36c6d3, #284ffe, #712ac8, #cb3541)',
+    dark: '#080a0d',
+    mid: '#ffffff',
+    core: '#ffffff',
+    isRainbow: true,
+  },
+]
+
+export const PHOSPHOR_MODES: { id: PhosphorMode; label: string }[] = [
+  { id: 'dot', label: 'Dot' },
+  { id: 'crt', label: 'CRT' },
+  { id: 'dither', label: 'Dither' },
+]
+
+export const PHOSPHOR_DENSITIES: { id: PhosphorDensity; label: string }[] = [
+  { id: 'fine', label: 'Fine' },
+  { id: 'med', label: 'Med' },
+  { id: 'bold', label: 'Bold' },
+]
+
+export type PhosphorSchemeDef = {
+  id: PhosphorScheme
+  label: string
+  color: string
+  glow: string
+  dark: string
+  mid: string
+  core: string
+  halo: string
+}
+
+export const PHOSPHOR_SCHEMES: PhosphorSchemeDef[] = [
+  {
+    id: 'green',
+    label: 'Green',
+    color: '#52ff7a',
+    glow: 'rgba(82,255,122,0.35)',
+    dark: '#031006',
+    mid: '#19c84a',
+    core: '#a4ffb8',
+    halo: '#52ff7a',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    color: '#ffae42',
+    glow: 'rgba(255,174,66,0.35)',
+    dark: '#120902',
+    mid: '#e07b18',
+    core: '#ffe0a8',
+    halo: '#ffae42',
+  },
+  {
+    id: 'cyan',
+    label: 'Cyan',
+    color: '#4fe8ff',
+    glow: 'rgba(79,232,255,0.35)',
+    dark: '#021014',
+    mid: '#11b5cc',
+    core: '#bdf8ff',
+    halo: '#4fe8ff',
+  },
+  {
+    id: 'pink',
+    label: 'Pink',
+    color: '#ff62b8',
+    glow: 'rgba(255,98,184,0.35)',
+    dark: '#14030c',
+    mid: '#d92f88',
+    core: '#ffc0e2',
+    halo: '#ff62b8',
+  },
+  {
+    id: 'blue',
+    label: 'Blue',
+    color: '#5a9bff',
+    glow: 'rgba(90,155,255,0.35)',
+    dark: '#030816',
+    mid: '#2f6ef0',
+    core: '#bed7ff',
+    halo: '#5a9bff',
+  },
+  {
+    id: 'mono',
+    label: 'White',
+    color: '#f0f0f5',
+    glow: 'rgba(240,240,245,0.30)',
+    dark: '#070709',
+    mid: '#a8a8b2',
+    core: '#f7f7fb',
+    halo: '#e8e8f0',
+  },
+]
+
+export const DEFAULT_DOTS_SIZE = 0.28
+export const DEFAULT_DOTS_COLOR: DotsColorMode = 'white'
+export const DEFAULT_MONITOR_SCHEME: MonitorScheme = 'ice'
+export const DEFAULT_GODRAYS_INTENSITY = 0.6
+
+/** Maps legacy CSS filter IDs seamlessly onto the real WebGL2 filter modes. */
+export function resolveVideoFilter(raw?: string | null): ActiveVideoFilter {
+  switch (raw) {
+    case 'dots':
+      return 'dots'
+    case 'godrays':
+      return 'godrays'
+    case 'monitor':
+      return 'monitor'
+    case 'bw':
+    case 'mono':
+    case 'noir':
+      return 'bw'
+    case 'film':
+    case 'vhs':
+    case 'warm':
+    case 'cool':
+    case 'dream':
+    case 'fade':
+    case 'punch':
+    case 'sepia':
+      return 'film'
+    case 'phosphor':
+      return 'phosphor'
+    default:
+      return 'none'
+  }
+}
+
+export type FilterOptions = {
+  filter?: VideoFilter
+  intensity?: number
+  // DOTS
+  dotsSize?: number
+  dotsColorMode?: DotsColorMode
+  // MONITOR
+  monitorScheme?: MonitorScheme
+  // PHOSPHOR
+  phosphorScheme?: PhosphorScheme
+  phosphorMode?: PhosphorMode
+  phosphorDensity?: PhosphorDensity
+}
+
+export type FilterSource = HTMLCanvasElement | HTMLVideoElement | ImageBitmap | OffscreenCanvas
+
+export type FilterProcessor = {
+  readonly backend: 'webgl2' | 'canvas2d'
+  process: (
+    source: FilterSource,
+    targetCtx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    opts: FilterOptions,
+    timeSec?: number,
+  ) => void
+  dispose: () => void
+}
+
+/** Exact Viryl `stageGeometry` math: true 16:9 widescreen viewport centered inside 9:16. */
+export const CINEMATIC_BAR_SHARE = (1 - (9 / 16) * (9 / 16)) / 2 // ≈ 0.3418 (34.18%)
+export const SUBTLE_BAR_SHARE = 0.135
+
+export function getBarShare(bars: boolean, barMode?: 'cinematic' | 'subtle'): number {
+  if (!bars) return 0
+  return barMode === 'subtle' ? SUBTLE_BAR_SHARE : CINEMATIC_BAR_SHARE
+}
+
+/** @deprecated CSS ctx.filter pipeline replaced by createFilterProcessor(). */
+export function getCanvasFilter(_filter: VideoFilter = 'none', _intensity = 1): string {
+  return 'none'
+}
+
+/** @deprecated Overlay hack pipeline replaced by createFilterProcessor(). */
+export function drawFilterOverlays(
+  _ctx: CanvasRenderingContext2D,
+  _width: number,
+  _height: number,
+  _filter: VideoFilter = 'none',
+  _phosphorScheme: PhosphorScheme = 'green',
+  _intensity = 1,
+  _timeSec = 0,
+): void {
+  // Handled optically inside the WebGL2 / Canvas2D filter processor.
+}
+
+export function makeGrainCanvas(size = 256): HTMLCanvasElement {
+  const c = document.createElement('canvas')
+  c.width = size
+  c.height = size
+  const ctx = c.getContext('2d')!
+  const img = ctx.createImageData(size, size)
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = Math.random() * 255
+    img.data[i] = v
+    img.data[i + 1] = v
+    img.data[i + 2] = v
+    img.data[i + 3] = 255
+  }
+  ctx.putImageData(img, 0, 0)
+  return c
+}
+
+// ---------------------------------------------------------------------------
+// Color helpers
+// ---------------------------------------------------------------------------
+
+type RGB = [number, number, number]
+
+const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+
+function hexToLinearRgb(hex: string): RGB {
+  const n = parseInt(hex.slice(1), 16)
+  return [
+    srgbToLinear(((n >> 16) & 255) / 255),
+    srgbToLinear(((n >> 8) & 255) / 255),
+    srgbToLinear((n & 255) / 255),
+  ]
+}
+
+function hexToSrgbBytes(hex: string): RGB {
+  const n = parseInt(hex.slice(1), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+const PHOSPHOR_CACHE = new Map<
+  PhosphorScheme,
+  { dark: RGB; mid: RGB; core: RGB; halo: RGB; midBytes: RGB; coreBytes: RGB; haloBytes: RGB; darkBytes: RGB }
+>()
+
+function getPhosphorColors(id: PhosphorScheme = 'green') {
+  const def = PHOSPHOR_SCHEMES.find((s) => s.id === id) ?? PHOSPHOR_SCHEMES[0]
+  let cached = PHOSPHOR_CACHE.get(def.id)
+  if (!cached) {
+    cached = {
+      dark: hexToLinearRgb(def.dark),
+      mid: hexToLinearRgb(def.mid),
+      core: hexToLinearRgb(def.core),
+      halo: hexToLinearRgb(def.halo),
+      darkBytes: hexToSrgbBytes(def.dark),
+      midBytes: hexToSrgbBytes(def.mid),
+      coreBytes: hexToSrgbBytes(def.core),
+      haloBytes: hexToSrgbBytes(def.halo),
+    }
+    PHOSPHOR_CACHE.set(def.id, cached)
+  }
+  return { def, ...cached }
+}
+
+const MONITOR_CACHE = new Map<
+  MonitorScheme,
+  { dark: RGB; mid: RGB; core: RGB; darkBytes: RGB; midBytes: RGB; coreBytes: RGB; isRainbow: boolean }
+>()
+
+function getMonitorColors(id: MonitorScheme = DEFAULT_MONITOR_SCHEME) {
+  const def = MONITOR_SCHEMES.find((s) => s.id === id) ?? MONITOR_SCHEMES[1]
+  let cached = MONITOR_CACHE.get(def.id)
+  if (!cached) {
+    cached = {
+      dark: hexToLinearRgb(def.dark),
+      mid: hexToLinearRgb(def.mid),
+      core: hexToLinearRgb(def.core),
+      darkBytes: hexToSrgbBytes(def.dark),
+      midBytes: hexToSrgbBytes(def.mid),
+      coreBytes: hexToSrgbBytes(def.core),
+      isRainbow: Boolean(def.isRainbow),
+    }
+    MONITOR_CACHE.set(def.id, cached)
+  }
+  return { def, ...cached }
+}
+
+const DOT_PITCH_REF: Record<PhosphorDensity, number> = { fine: 8, med: 12, bold: 18 }
+const CRT_SCAN_REF: Record<PhosphorDensity, number> = { fine: 4, med: 6, bold: 9 }
+const DITHER_CELL_REF: Record<PhosphorDensity, number> = { fine: 1.6, med: 2.6, bold: 4.2 }
+
+// ---------------------------------------------------------------------------
+// WebGL2 GLSL ES 3.00 Shaders
+// ---------------------------------------------------------------------------
+
+const VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+out vec2 vUv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`
+
+// Pass 1: Bright highlight extraction + horizontal 9-tap separable Gaussian blur (sqrt-encoded in RGBA8)
+// uMode: 1=phosphor dot, 2=phosphor crt, 3=phosphor dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor
+const BLOOM_H_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform sampler2D uSrc;
+uniform int uMode;
+uniform vec2 uStep;
+
+vec3 toLinear(vec3 c) {
+  return pow(max(c, 0.0), vec3(2.2));
+}
+
+vec3 extractBright(vec2 uv) {
+  vec3 c = toLinear(texture(uSrc, clamp(uv, 0.0, 1.0)).rgb);
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (uMode <= 3) {
+    float lc = smoothstep(0.05, 0.94, pow(max(l, 0.0), 0.90));
+    float e = pow(lc, 1.35) * smoothstep(0.14, 0.85, lc);
+    return vec3(e);
+  } else if (uMode == 4) {
+    float ml = dot(c, vec3(0.26, 0.62, 0.12));
+    float e = smoothstep(0.45, 1.0, ml) * max(ml - 0.25, 0.0) * 1.15;
+    return vec3(e);
+  } else if (uMode == 5) {
+    vec3 hal = max(c - vec3(0.36), 0.0) / 0.64;
+    float e = smoothstep(0.0, 1.0, dot(hal, vec3(0.45, 0.40, 0.15)));
+    return mix(vec3(e), hal, 0.55) * 1.15;
+  } else if (uMode == 6) {
+    return vec3(0.0);
+  } else if (uMode == 7) {
+    // God rays / Pro-Mist: soft silky highlight extraction preserving sky + sunlit warm highlights
+    float e = smoothstep(0.22, 0.88, l);
+    vec3 hueNorm = c / max(l, 0.10);
+    vec3 tint = mix(vec3(1.0, 0.96, 0.86), clamp(hueNorm, 0.0, 1.6), 0.28);
+    return tint * pow(e, 1.18) * 1.12;
+  } else {
+    // Monitor LED bleed
+    float e = smoothstep(0.30, 0.95, l);
+    return mix(vec3(e), c * e, 0.5) * 0.9;
+  }
+}
+
+void main() {
+  const float w[5] = float[5](0.204164, 0.180174, 0.123832, 0.066282, 0.027631);
+  vec3 sum = extractBright(vUv) * w[0];
+  sum += (extractBright(vUv + uStep * 1.4) + extractBright(vUv - uStep * 1.4)) * w[1];
+  sum += (extractBright(vUv + uStep * 3.0) + extractBright(vUv - uStep * 3.0)) * w[2];
+  sum += (extractBright(vUv + uStep * 4.8) + extractBright(vUv - uStep * 4.8)) * w[3];
+  sum += (extractBright(vUv + uStep * 6.8) + extractBright(vUv - uStep * 6.8)) * w[4];
+  outColor = vec4(sqrt(clamp(sum, 0.0, 1.0)), 1.0);
+}
+`
+
+// Pass 2: Vertical 9-tap separable Gaussian blur (sqrt domain for smooth zero-band halo)
+const BLOOM_V_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform sampler2D uBloomH;
+uniform vec2 uStep;
+
+void main() {
+  const float w[5] = float[5](0.204164, 0.180174, 0.123832, 0.066282, 0.027631);
+  vec3 sum = texture(uBloomH, clamp(vUv, 0.0, 1.0)).rgb * w[0];
+  sum += (texture(uBloomH, clamp(vUv + uStep * 1.4, 0.0, 1.0)).rgb + texture(uBloomH, clamp(vUv - uStep * 1.4, 0.0, 1.0)).rgb) * w[1];
+  sum += (texture(uBloomH, clamp(vUv + uStep * 3.0, 0.0, 1.0)).rgb + texture(uBloomH, clamp(vUv - uStep * 3.0, 0.0, 1.0)).rgb) * w[2];
+  sum += (texture(uBloomH, clamp(vUv + uStep * 4.8, 0.0, 1.0)).rgb + texture(uBloomH, clamp(vUv - uStep * 4.8, 0.0, 1.0)).rgb) * w[3];
+  sum += (texture(uBloomH, clamp(vUv + uStep * 6.8, 0.0, 1.0)).rgb + texture(uBloomH, clamp(vUv - uStep * 6.8, 0.0, 1.0)).rgb) * w[4];
+  outColor = vec4(clamp(sum, 0.0, 1.0), 1.0);
+}
+`
+
+// Pass 3: Optical composite matching real Viryl Studio shaders + studio B&W / Film / Phosphor
+const COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform sampler2D uSrc;
+uniform sampler2D uBloom;
+uniform int uMode;          // 1=p.dot, 2=p.crt, 3=p.dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor
+uniform int uSubMode;       // dots: 0=white,1=color | monitor: 0=tinted,1=rgb
+uniform vec2 uResolution;
+uniform float uRefScale;    // height / 1920.0
+uniform float uCellPx;      // pitch/scanline/dither cell size in output px
+uniform float uIntensity;
+uniform float uTime;
+uniform vec3 uDark;
+uniform vec3 uMid;
+uniform vec3 uCore;
+uniform vec3 uHalo;
+
+const float PI = 3.14159265359;
+
+vec3 toLinear(vec3 c) {
+  return pow(max(c, 0.0), vec3(2.2));
+}
+
+vec3 toSrgb(vec3 c) {
+  c = max(c, 0.0);
+  vec3 lo = c * 12.92;
+  vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+  return clamp(mix(lo, hi, step(vec3(0.0031308), c)), 0.0, 1.0);
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float filmNoise(vec2 px, float seed) {
+  return hash12(px + vec2(seed * 17.31, seed * 43.17)) - 0.5;
+}
+
+float luma709(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float bayer2(vec2 a) {
+  a = mod(floor(a), 2.0);
+  return fract(a.x * 0.5 + a.y * a.y * 0.75);
+}
+
+float bayer8(vec2 p) {
+  p = floor(p);
+  return bayer2(p) + bayer2(p * 0.5) * 0.25 + bayer2(p * 0.25) * 0.0625 + (0.5 / 64.0);
+}
+
+vec3 sampleCellAvg(vec2 centerUv, vec2 halfSpanUv) {
+  vec3 a = toLinear(texture(uSrc, clamp(centerUv, 0.0, 1.0)).rgb);
+  vec3 b = toLinear(texture(uSrc, clamp(centerUv + vec2(halfSpanUv.x, halfSpanUv.y), 0.0, 1.0)).rgb);
+  vec3 c = toLinear(texture(uSrc, clamp(centerUv + vec2(-halfSpanUv.x, halfSpanUv.y), 0.0, 1.0)).rgb);
+  vec3 d = toLinear(texture(uSrc, clamp(centerUv + vec2(halfSpanUv.x, -halfSpanUv.y), 0.0, 1.0)).rgb);
+  vec3 e = toLinear(texture(uSrc, clamp(centerUv + vec2(-halfSpanUv.x, -halfSpanUv.y), 0.0, 1.0)).rgb);
+  return (a * 2.0 + b + c + d + e) / 6.0;
+}
+
+vec3 softShoulder(vec3 x, float strength) {
+  return x / (1.0 + x * strength) * (1.0 + strength);
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy;
+  vec3 orig = toLinear(texture(uSrc, vUv).rgb);
+  vec3 bloomSqrt = texture(uBloom, vUv).rgb;
+  vec3 bloomLin = bloomSqrt * bloomSqrt;
+  float bloomL = luma709(bloomLin);
+  vec2 centered = vUv - 0.5;
+  float r2 = dot(centered, centered);
+  vec3 outLin = orig;
+
+  if (uMode == 6) {
+    // -----------------------------------------------------------------
+    // DOTS (1:1 Viryl Studio recording: crisp halftone dots on #060607)
+    // -----------------------------------------------------------------
+    float cellPx = max(uCellPx, 3.0);
+    vec2 cellIdx = floor(px / cellPx);
+    vec2 cellUv = (cellIdx + 0.5) * cellPx / uResolution;
+    vec2 q = (0.28 * cellPx) / uResolution;
+    vec3 cellCol = sampleCellAvg(cellUv, q);
+
+    float L = luma709(cellCol);
+    // Crisp halftone mapping matching zoom_dots_texture.png (tight black diamonds in sky, clean pinpoints in foliage)
+    float Lc = smoothstep(0.04, 0.86, pow(max(L, 0.0), 0.88));
+    vec2 local = fract(px / cellPx) - 0.5;
+    float d = length(local) * 2.0;
+    float aa = max(1.6 / cellPx, 0.055);
+
+    // Unlit tiny substrate trace in pure black shadows
+    vec3 bg = vec3(0.0018, 0.0018, 0.0022);
+    float microR = 0.22;
+    float microDot = smoothstep(microR + aa, microR - aa, d);
+    bg += vec3(0.006) * microDot;
+
+    float r = mix(0.20, 0.94, pow(Lc, 0.56));
+    float disc = smoothstep(r + aa, r - aa, d);
+    float rn = clamp(d / max(r, 0.01), 0.0, 1.0);
+    // Crisp flat-ish dot interior with minimal edge rolloff (no neon phosphor wash)
+    float edgeSoft = 1.0 - 0.10 * smoothstep(0.62, 1.0, rn);
+
+    vec3 dotCol;
+    if (uSubMode == 1) {
+      // COLOR mode: vivid source RGB dots on black ground
+      vec3 sat = mix(vec3(L), cellCol, 1.18);
+      dotCol = max(sat, 0.0) * (1.12 + 0.14 * Lc) * edgeSoft;
+    } else {
+      // WHITE mode: clean neutral silver-white dots matching Viryl recording
+      float shade = mix(0.06, 0.86, pow(Lc, 0.65)) * edgeSoft;
+      dotCol = vec3(shade, shade, shade * 1.015);
+    }
+
+    outLin = bg + disc * dotCol;
+  } else if (uMode == 7) {
+    // -----------------------------------------------------------------
+    // GOD RAYS (1:1 Viryl Studio recording: volumetric scatter + Pro-Mist)
+    // -----------------------------------------------------------------
+    float origL = luma709(orig);
+
+    // 16-tap jittered volumetric radial light scatter marching toward elevated sky origin
+    vec2 origin = vec2(0.46, 0.92);
+    vec2 delta = (origin - vUv) * (0.56 / 16.0);
+    float jitter = hash12(px + vec2(3.17, 7.41));
+    vec2 sampleUv = vUv + delta * jitter;
+    vec3 rays = vec3(0.0);
+    float w = 1.0;
+    float totalW = 0.0;
+    for (int i = 0; i < 16; i++) {
+      sampleUv += delta;
+      vec3 s = texture(uBloom, clamp(sampleUv, 0.0, 1.0)).rgb;
+      rays += (s * s) * w;
+      totalW += w;
+      w *= 0.91;
+    }
+    rays /= max(totalW, 0.001);
+
+    // Silky warm atmospheric glow + directional shafts + gentle lifted olive-warm shadow veil
+    vec3 warmBloom = bloomLin * vec3(1.04, 0.99, 0.88) * 0.40;
+    vec3 warmRays = rays * vec3(1.06, 0.98, 0.84) * 0.56;
+    vec3 shadowVeil = vec3(0.012, 0.010, 0.007) * (1.0 - smoothstep(0.0, 0.44, origL));
+    vec3 haze = clamp(warmBloom + warmRays + shadowVeil, 0.0, 0.86);
+
+    // Screen-style silky atmospheric blend so bright skies stay creamy without clipping harshly
+    outLin = 1.0 - (1.0 - clamp(orig, 0.0, 1.0)) * (1.0 - haze);
+    outLin *= mix(vec3(1.0), vec3(1.02, 0.995, 0.95), 0.35);
+    outLin = softShoulder(outLin, 0.14);
+  } else if (uMode == 8) {
+    // -----------------------------------------------------------------
+    // MONITOR (1:1 Viryl Studio recording: vertical LED bricks + gaps)
+    // -----------------------------------------------------------------
+    float cellW = max(uCellPx, 3.0);
+    float cellH = cellW * 1.56;
+    vec2 cellSize = vec2(cellW, cellH);
+    vec2 cellIdx = floor(px / cellSize);
+    vec2 cellUv = (cellIdx + 0.5) * cellSize / uResolution;
+    vec2 q = (0.28 * cellSize) / uResolution;
+    vec3 cellCol = sampleCellAvg(cellUv, q);
+
+    vec2 local = fract(px / cellSize);
+    // Crisp dark vertical & horizontal mortar gaps around each vertical brick
+    float aaX = max(1.1 / cellW, 0.04);
+    float aaY = max(1.1 / cellH, 0.03);
+    float maskX = smoothstep(0.14 - aaX, 0.14 + aaX, local.x) * smoothstep(0.86 + aaX, 0.86 - aaX, local.x);
+    float maskY = smoothstep(0.10 - aaY, 0.10 + aaY, local.y) * smoothstep(0.90 + aaY, 0.90 - aaY, local.y);
+    float brick = maskX * maskY;
+
+    // Subtle internal glass micro-texture inside each LED brick
+    float subX = 0.88 + 0.12 * sin(local.x * PI * 3.0 - 0.5);
+    float subY = 0.90 + 0.10 * sin(local.y * PI);
+    float brickTex = subX * subY;
+
+    vec3 mortar = vec3(0.0033, 0.0040, 0.0052); // #0b0d10 linear
+
+    if (uSubMode == 1) {
+      // Full-spectrum RGB sub-pixel stadium monitor mode
+      float sub = local.x * 3.0;
+      vec3 subMask = vec3(
+        smoothstep(0.90, 0.15, abs(sub - 0.5)),
+        smoothstep(0.90, 0.15, abs(sub - 1.5)),
+        smoothstep(0.90, 0.15, abs(sub - 2.5))
+      );
+      vec3 rgbBrick = mix(cellCol * 1.38, cellCol * subMask * 2.25, 0.62) * brickTex + vec3(0.010);
+      outLin = mortar + brick * rgbBrick + bloomLin * 0.16;
+    } else {
+      // Tinted swatch mode (e.g. Viryl default ice blue #b3c6fd) with subtle real-hue bleed in shadows
+      float L = luma709(cellCol);
+      float Lc = smoothstep(0.02, 0.92, pow(max(L, 0.0), 0.84));
+      vec3 tintRamp = mix(uDark, mix(uMid, uCore, pow(Lc, 1.55)), Lc * 0.92 + 0.08);
+      vec3 hybrid = mix(tintRamp, cellCol * 1.15, 0.22 * (1.0 - pow(Lc, 2.0)));
+      outLin = mortar + brick * (hybrid * 1.16 * brickTex) + uMid * (bloomL * 0.14);
+    }
+
+    outLin *= 1.0 - 0.14 * r2;
+    outLin = softShoulder(outLin, 0.14);
+  } else if (uMode == 1) {
+    // -----------------------------------------------------------------
+    // Phosphor / Dot Matrix (Viryl MatrixWord dot & halo physics)
+    // -----------------------------------------------------------------
+    float cellPx = max(uCellPx, 2.0);
+    vec2 cellIdx = floor(px / cellPx);
+    vec2 cellCenterUv = (cellIdx + 0.5) * cellPx / uResolution;
+    vec2 q = (0.28 * cellPx) / uResolution;
+    vec3 cellCol = sampleCellAvg(cellCenterUv, q);
+
+    float L = luma709(cellCol);
+    float Lc = smoothstep(0.03, 0.96, pow(max(L, 0.0), 0.90));
+    float wave = 0.965 + 0.035 * sin(cellIdx.x * 0.27 + cellIdx.y * 0.19 + uTime * 2.1) * cos(cellIdx.y * 0.31 - uTime * 1.3);
+    float Lw = clamp(Lc * wave, 0.0, 1.0);
+
+    vec2 local = fract(px / cellPx) - 0.5;
+    float d = length(local) * 2.0;
+    float aa = max(1.8 / cellPx, 0.06);
+
+    float rBg = 0.78;
+    float bgDot = smoothstep(rBg + aa, rBg - aa, d);
+    vec3 substrate = uDark * 0.92 + uMid * (0.035 * bgDot);
+
+    float r = mix(0.32, 0.92, pow(Lw, 0.65));
+    float hotBoost = 1.0 + 0.10 * smoothstep(0.62, 0.92, Lw);
+    float disc = smoothstep(r + aa, r - aa, d);
+    float rn = clamp(d / max(r, 0.01), 0.0, 1.0);
+    float coreFalloff = mix(1.0, 0.85, smoothstep(0.0, 0.7, rn)) * mix(1.0, 0.706, smoothstep(0.7, 1.0, rn));
+
+    vec3 dotTint = mix(uMid, uCore, pow(Lw, 1.75));
+    vec3 dotBody = dotTint * (Lw * hotBoost * coreFalloff * 1.24);
+
+    float localHalo = exp(-d * d * 2.8) * pow(Lw, 1.45) * 0.26;
+    vec3 cBloomSqrt = texture(uBloom, clamp(cellCenterUv, 0.0, 1.0)).rgb;
+    float cBloomL = luma709(cBloomSqrt * cBloomSqrt);
+    vec3 bloomCol = uHalo * (mix(bloomL, cBloomL, 0.25) * mix(0.42, 0.28, disc));
+
+    outLin = substrate + disc * dotBody + uHalo * localHalo + bloomCol;
+    outLin *= 1.0 - 0.18 * r2;
+    outLin += filmNoise(px, floor(uTime * 24.0)) * 0.014 * (0.35 + 0.65 * Lw);
+    outLin = softShoulder(outLin, 0.16);
+  } else if (uMode == 2) {
+    // -----------------------------------------------------------------
+    // Phosphor / CRT (shadow mask + scanlines + curvature + halation)
+    // -----------------------------------------------------------------
+    vec2 uv = centered * (1.0 + 0.045 * r2) + 0.5;
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.006), uv) * smoothstep(vec2(0.0), vec2(0.006), 1.0 - uv);
+    float bezel = edge.x * edge.y;
+
+    float fringe = (1.35 * uRefScale) / max(uResolution.x, 1.0);
+    vec3 sL = toLinear(texture(uSrc, clamp(uv - vec2(fringe, 0.0), 0.0, 1.0)).rgb);
+    vec3 sC = toLinear(texture(uSrc, clamp(uv, 0.0, 1.0)).rgb);
+    vec3 sR = toLinear(texture(uSrc, clamp(uv + vec2(fringe, 0.0), 0.0, 1.0)).rgb);
+    float L = luma709(vec3(mix(sC.r, sR.r, 0.5), sC.g, mix(sC.b, sL.b, 0.5)));
+    float Lc = smoothstep(0.02, 0.96, pow(max(L, 0.0), 0.90));
+
+    float scanH = max(uCellPx, 1.8);
+    float beamY = sin(uv.y * uResolution.y * PI / scanH);
+    float scanline = mix(0.60, 1.0, pow(abs(beamY), 0.62));
+    float scanW = mix(scanline, 1.0, 0.36 * Lc);
+
+    float grilleX = uv.x * uResolution.x / max(scanH * 0.58, 1.2);
+    vec3 triad = 0.87 + 0.13 * cos(6.2831853 * (grilleX + vec3(0.0, 0.333, 0.667)));
+    vec3 mask = mix(vec3(1.0), triad, 0.52);
+
+    vec3 bSq = texture(uBloom, clamp(uv, 0.0, 1.0)).rgb;
+    float bL = luma709(bSq * bSq);
+
+    float humY = fract(uTime * 0.12);
+    float hum = exp(-pow((uv.y - humY) * 9.5, 2.0)) * 0.05;
+
+    vec3 baseCol = mix(uDark, mix(uMid, uCore, pow(Lc, 1.55)), Lc);
+    outLin = baseCol * scanW * mask * (1.18 + hum) + uHalo * (bL * 0.88);
+    outLin *= 1.0 - 0.30 * r2;
+    outLin += filmNoise(px, floor(uTime * 30.0)) * 0.024 * (0.25 + 0.75 * Lc);
+    outLin *= bezel;
+    outLin = softShoulder(outLin, 0.18);
+  } else if (uMode == 3) {
+    // -----------------------------------------------------------------
+    // Phosphor / Dither (crisp 8x8 ordered Bayer stipple)
+    // -----------------------------------------------------------------
+    float ditherPx = max(uCellPx, 1.0);
+    vec2 cellIdx = floor(px / ditherPx);
+    vec2 cellUv = (cellIdx + 0.5) * ditherPx / uResolution;
+    vec2 q = (0.30 * ditherPx) / uResolution;
+    vec3 cellCol = sampleCellAvg(cellUv, q);
+
+    float L = luma709(cellCol);
+    float Lc = clamp(pow(max(L + 0.02, 0.0), 0.86), 0.0, 1.0);
+    Lc = clamp((Lc - 0.5) * 1.32 + 0.52, 0.0, 1.0);
+
+    float b = bayer8(cellIdx);
+    float stipple = smoothstep(b - 0.13, b + 0.13, Lc);
+
+    vec3 lit = mix(uMid, uCore, pow(Lc, 1.35));
+    outLin = mix(uDark, lit, stipple) + uHalo * (bloomL * 0.24);
+    outLin *= 1.0 - 0.14 * r2;
+    outLin += filmNoise(px, floor(uTime * 18.0)) * 0.018;
+    outLin = softShoulder(outLin, 0.12);
+  } else if (uMode == 4) {
+    // -----------------------------------------------------------------
+    // B&W (silver-gelatin: anchored S-curve + split tone + fine grain)
+    // -----------------------------------------------------------------
+    float L = dot(orig, vec3(0.26, 0.62, 0.12));
+    float s = max(L, 0.0);
+    float pivoted = pow(max(s / 0.18, 0.0), 1.18) * 0.18;
+    float rolled = (pivoted / (1.0 + pivoted * 0.28)) * 1.12;
+    float Lc = clamp(mix(s, rolled, 0.72), 0.0, 1.0);
+
+    vec3 shadowTone = vec3(0.0028, 0.0031, 0.0044);   // #090a0d linear
+    vec3 highlightTone = vec3(0.913, 0.896, 0.855);   // #f5f3ee linear
+    outLin = mix(shadowTone, highlightTone, Lc);
+    outLin += vec3(0.95, 0.94, 0.91) * (bloomL * 0.18);
+
+    float grainMask = 0.18 + 0.82 * (4.0 * Lc * (1.0 - Lc));
+    outLin += filmNoise(floor(px / max(uRefScale * 1.0, 0.6)), floor(uTime * 24.0)) * (0.042 * grainMask);
+    outLin *= 1.0 - 0.14 * r2;
+  } else {
+    // -----------------------------------------------------------------
+    // Film (35mm / Super 8: toe lift, shoulder rolloff, red halation)
+    // -----------------------------------------------------------------
+    vec2 caDir = centered * (1.15 * uRefScale * r2 * 2.2) / max(uResolution.x, 1.0);
+    vec3 caCol = vec3(
+      toLinear(texture(uSrc, clamp(vUv + caDir, 0.0, 1.0)).rgb).r,
+      orig.g,
+      toLinear(texture(uSrc, clamp(vUv - caDir, 0.0, 1.0)).rgb).b
+    );
+
+    float L = luma709(caCol);
+    vec3 sat = mix(vec3(L), caCol, 0.93);
+
+    vec3 x = max(sat, 0.0);
+    vec3 toe = x + vec3(0.010) * (1.0 - smoothstep(vec3(0.0), vec3(0.35), x));
+    vec3 roll = toe * (1.0 + toe * 0.14) / (1.0 + toe * 0.32);
+    vec3 toned = mix(toe, roll * 1.06, 0.65);
+
+    float tl = luma709(toned);
+    vec3 shadowBias = vec3(0.004, 0.007, 0.010);
+    vec3 highlightBias = vec3(1.015, 0.996, 0.958);
+    outLin = toned * mix(vec3(1.0), highlightBias, smoothstep(0.35, 0.95, tl));
+    outLin += shadowBias * (1.0 - smoothstep(0.0, 0.42, tl));
+
+    vec3 halation = mix(bloomLin, bloomLin * vec3(1.0, 0.34, 0.13), 0.72);
+    outLin += halation * 0.32;
+
+    float grainMask = 0.22 + 0.78 * (4.0 * clamp(tl, 0.0, 1.0) * (1.0 - clamp(tl, 0.0, 1.0)));
+    outLin += filmNoise(floor(px / max(uRefScale * 1.0, 0.6)), floor(uTime * 24.0)) * (0.032 * grainMask);
+    outLin *= 1.0 - 0.19 * r2;
+  }
+
+  vec3 blended = mix(orig, max(outLin, 0.0), clamp(uIntensity, 0.0, 1.0));
+  outColor = vec4(toSrgb(blended), 1.0);
+}
+`
+
+// ---------------------------------------------------------------------------
+// WebGL2 helpers
+// ---------------------------------------------------------------------------
+
+function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
+  const shader = gl.createShader(type)
+  if (!shader) throw new Error('Unable to create WebGL2 shader.')
+  gl.shaderSource(shader, source)
+  gl.compileShader(shader)
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader) ?? 'unknown'
+    gl.deleteShader(shader)
+    throw new Error(`Shader compile failed: ${log}`)
+  }
+  return shader
+}
+
+function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram {
+  const vert = compileShader(gl, gl.VERTEX_SHADER, vertSrc)
+  const frag = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc)
+  const program = gl.createProgram()
+  if (!program) {
+    gl.deleteShader(vert)
+    gl.deleteShader(frag)
+    throw new Error('Unable to create WebGL2 program.')
+  }
+  gl.attachShader(program, vert)
+  gl.attachShader(program, frag)
+  gl.linkProgram(program)
+  gl.deleteShader(vert)
+  gl.deleteShader(frag)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(program) ?? 'unknown'
+    gl.deleteProgram(program)
+    throw new Error(`Program link failed: ${log}`)
+  }
+  return program
+}
+
+function createTexture(gl: WebGL2RenderingContext, w = 1, h = 1): WebGLTexture {
+  const tex = gl.createTexture()!
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+  return tex
+}
+
+function createFbo(gl: WebGL2RenderingContext, tex: WebGLTexture): WebGLFramebuffer {
+  const fbo = gl.createFramebuffer()!
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  return fbo
+}
+
+function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode): number {
+  switch (filter) {
+    case 'dots':
+      return 6
+    case 'godrays':
+      return 7
+    case 'monitor':
+      return 8
+    case 'bw':
+      return 4
+    case 'film':
+      return 5
+    case 'phosphor':
+      return phosphorMode === 'crt' ? 2 : phosphorMode === 'dither' ? 3 : 1
+    default:
+      return 0
+  }
+}
+
+// ---------------------------------------------------------------------------
+// High-craft Canvas2D fallback (zero black frames, never flat CSS/multiply hacks)
+// ---------------------------------------------------------------------------
+
+function makeCanvas2DFallback() {
+  const work = document.createElement('canvas')
+  const workCtx = work.getContext('2d', { willReadFrequently: true })!
+  const glow = document.createElement('canvas')
+  const glowCtx = glow.getContext('2d')!
+
+  return function process2D(
+    source: FilterSource,
+    targetCtx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    filter: ActiveVideoFilter,
+    opts: Required<Pick<FilterOptions, 'intensity' | 'dotsSize' | 'dotsColorMode' | 'monitorScheme' | 'phosphorScheme' | 'phosphorMode' | 'phosphorDensity'>>,
+    timeSec: number,
+  ) {
+    const k = Math.max(0, Math.min(1, opts.intensity))
+    if (filter === 'none' || k <= 0.001) {
+      targetCtx.drawImage(source, 0, 0, width, height)
+      return
+    }
+
+    const refScale = height / 1920
+    if (work.width !== width || work.height !== height) {
+      work.width = width
+      work.height = height
+    }
+    workCtx.clearRect(0, 0, width, height)
+    workCtx.drawImage(source, 0, 0, width, height)
+
+    if (filter === 'dots') {
+      const cellPx = Math.max(4, Math.round((9 + (32 - 9) * opts.dotsSize) * (width / 1080)))
+      const cols = Math.ceil(width / cellPx)
+      const rows = Math.ceil(height / cellPx)
+      if (glow.width !== cols || glow.height !== rows) {
+        glow.width = cols
+        glow.height = rows
+      }
+      glowCtx.drawImage(work, 0, 0, cols, rows)
+      const pixels = glowCtx.getImageData(0, 0, cols, rows).data
+
+      targetCtx.save()
+      if (k < 0.999) targetCtx.drawImage(work, 0, 0, width, height)
+      targetCtx.globalAlpha = k
+      targetCtx.fillStyle = '#060607'
+      targetCtx.fillRect(0, 0, width, height)
+
+      for (let ry = 0; ry < rows; ry++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const i = (ry * cols + cx) * 4
+          const r0 = pixels[i]
+          const g0 = pixels[i + 1]
+          const b0 = pixels[i + 2]
+          const l = (0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0) / 255
+          const lc = Math.max(0, Math.min(1, (l ** 0.88 - 0.04) / 0.82))
+          if (lc <= 0.03) continue
+          const rad = cellPx * 0.47 * (0.22 + 0.78 * lc ** 0.56)
+          if (opts.dotsColorMode === 'color') {
+            targetCtx.fillStyle = `rgb(${Math.min(255, Math.round(r0 * 1.12))},${Math.min(255, Math.round(g0 * 1.12))},${Math.min(255, Math.round(b0 * 1.12))})`
+          } else {
+            const v = Math.round(20 + 216 * lc ** 0.65)
+            targetCtx.fillStyle = `rgb(${v},${v},${Math.min(255, v + 2)})`
+          }
+          targetCtx.beginPath()
+          targetCtx.arc((cx + 0.5) * cellPx, (ry + 0.5) * cellPx, rad, 0, Math.PI * 2)
+          targetCtx.fill()
+        }
+      }
+      targetCtx.restore()
+      return
+    }
+
+    if (filter === 'monitor') {
+      const cellW = Math.max(3, Math.round(width / 101))
+      const cellH = Math.max(5, Math.round(cellW * 1.56))
+      const cols = Math.ceil(width / cellW)
+      const rows = Math.ceil(height / cellH)
+      if (glow.width !== cols || glow.height !== rows) {
+        glow.width = cols
+        glow.height = rows
+      }
+      glowCtx.drawImage(work, 0, 0, cols, rows)
+      const pixels = glowCtx.getImageData(0, 0, cols, rows).data
+      const scheme = getMonitorColors(opts.monitorScheme)
+
+      targetCtx.save()
+      if (k < 0.999) targetCtx.drawImage(work, 0, 0, width, height)
+      targetCtx.globalAlpha = k
+      targetCtx.fillStyle = '#0b0d10'
+      targetCtx.fillRect(0, 0, width, height)
+      const bw = Math.max(1, cellW * 0.72)
+      const bh = Math.max(1, cellH * 0.8)
+      const ox = (cellW - bw) / 2
+      const oy = (cellH - bh) / 2
+
+      for (let ry = 0; ry < rows; ry++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const i = (ry * cols + cx) * 4
+          const r0 = pixels[i]
+          const g0 = pixels[i + 1]
+          const b0 = pixels[i + 2]
+          if (scheme.isRainbow) {
+            targetCtx.fillStyle = `rgb(${r0},${g0},${b0})`
+          } else {
+            const l = (0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0) / 255
+            const lc = Math.max(0, Math.min(1, l ** 0.84))
+            const [dr, dg, db] = scheme.darkBytes
+            const [mr, mg, mb] = scheme.midBytes
+            const [cr, cg, cb] = scheme.coreBytes
+            const t = lc ** 1.55
+            const tr = mr + (cr - mr) * t
+            const tg = mg + (cg - mg) * t
+            const tb = mb + (cb - mb) * t
+            const rr = Math.round(dr + (tr - dr) * lc)
+            const gg = Math.round(dg + (tg - dg) * lc)
+            const bb = Math.round(db + (tb - db) * lc)
+            targetCtx.fillStyle = `rgb(${rr},${gg},${bb})`
+          }
+          targetCtx.fillRect(cx * cellW + ox, ry * cellH + oy, bw, bh)
+        }
+      }
+      targetCtx.restore()
+      return
+    }
+
+    if (filter === 'godrays') {
+      const bw = Math.max(16, Math.round(width / 12))
+      const bh = Math.max(16, Math.round(height / 12))
+      if (glow.width !== bw || glow.height !== bh) {
+        glow.width = bw
+        glow.height = bh
+      }
+      glowCtx.drawImage(work, 0, 0, bw, bh)
+      targetCtx.save()
+      targetCtx.drawImage(work, 0, 0, width, height)
+      targetCtx.globalCompositeOperation = 'screen'
+      targetCtx.globalAlpha = 0.55 * k
+      targetCtx.filter = 'blur(18px) brightness(1.15)'
+      targetCtx.drawImage(glow, 0, 0, width, height)
+      targetCtx.restore()
+      return
+    }
+
+    if (filter === 'phosphor') {
+      const scheme = getPhosphorColors(opts.phosphorScheme)
+      const [dr, dg, db] = scheme.darkBytes
+      const [mr, mg, mb] = scheme.midBytes
+      const [cr, cg, cb] = scheme.coreBytes
+      const [hr, hg, hb] = scheme.haloBytes
+      const basePx = opts.phosphorMode === 'dither' ? DITHER_CELL_REF[opts.phosphorDensity] : DOT_PITCH_REF[opts.phosphorDensity]
+      const cellPx = Math.max(4, Math.round(basePx * refScale * (opts.phosphorMode === 'dither' ? 2.2 : 1)))
+      const cols = Math.ceil(width / cellPx)
+      const rows = Math.ceil(height / cellPx)
+
+      if (glow.width !== cols || glow.height !== rows) {
+        glow.width = cols
+        glow.height = rows
+      }
+      glowCtx.drawImage(work, 0, 0, cols, rows)
+      const pixels = glowCtx.getImageData(0, 0, cols, rows).data
+
+      targetCtx.save()
+      if (k < 0.999) targetCtx.drawImage(work, 0, 0, width, height)
+      targetCtx.globalAlpha = k
+      targetCtx.fillStyle = `rgb(${dr},${dg},${db})`
+      targetCtx.fillRect(0, 0, width, height)
+
+      for (let ry = 0; ry < rows; ry++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const i = (ry * cols + cx) * 4
+          const l = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255
+          const lc = Math.max(0, Math.min(1, l ** 0.92 * 1.12 - 0.04))
+          const px = (cx + 0.5) * cellPx
+          const py = (ry + 0.5) * cellPx
+          const maxR = cellPx * 0.45
+
+          targetCtx.fillStyle = `rgba(${mr},${mg},${mb},0.035)`
+          targetCtx.beginPath()
+          targetCtx.arc(px, py, maxR * 0.78, 0, Math.PI * 2)
+          targetCtx.fill()
+
+          if (lc > 0.04) {
+            const r = maxR * (0.34 + 0.60 * lc ** 0.65)
+            const t = lc ** 1.7
+            const rr = Math.round(mr + (cr - mr) * t)
+            const gg = Math.round(mg + (cg - mg) * t)
+            const bb = Math.round(mb + (cb - mb) * t)
+            if (lc > 0.42) {
+              const halo = targetCtx.createRadialGradient(px, py, r * 0.25, px, py, r * 2.2)
+              halo.addColorStop(0, `rgba(${hr},${hg},${hb},${(lc * 0.36).toFixed(3)})`)
+              halo.addColorStop(1, `rgba(${hr},${hg},${hb},0)`)
+              targetCtx.fillStyle = halo
+              targetCtx.beginPath()
+              targetCtx.arc(px, py, r * 2.2, 0, Math.PI * 2)
+              targetCtx.fill()
+            }
+            const dotGrad = targetCtx.createRadialGradient(px, py, 0, px, py, r)
+            dotGrad.addColorStop(0, `rgba(${rr},${gg},${bb},${lc.toFixed(3)})`)
+            dotGrad.addColorStop(0.7, `rgba(${rr},${gg},${bb},${(lc * 0.85).toFixed(3)})`)
+            dotGrad.addColorStop(1, `rgba(${rr},${gg},${bb},${(lc * 0.60).toFixed(3)})`)
+            targetCtx.fillStyle = dotGrad
+            targetCtx.beginPath()
+            targetCtx.arc(px, py, r, 0, Math.PI * 2)
+            targetCtx.fill()
+          }
+        }
+      }
+      targetCtx.restore()
+      return
+    }
+
+    // B&W / Film Canvas2D pixel kernel
+    const img = workCtx.getImageData(0, 0, width, height)
+    const d = img.data
+    const seed = Math.floor(timeSec * 24)
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i] / 255
+      const g = d[i + 1] / 255
+      const b = d[i + 2] / 255
+      const n = (((i * 2654435761 + seed * 1013904223) >>> 0) / 4294967295 - 0.5)
+      if (filter === 'bw') {
+        const l = 0.26 * r + 0.62 * g + 0.12 * b
+        const lc = Math.max(0, Math.min(1, (l * 1.2) / (l + 0.35)))
+        const gr = n * 0.04 * (0.2 + 0.8 * 4 * lc * (1 - lc))
+        const tr = 9 + (245 - 9) * lc + gr * 255
+        const tg = 10 + (243 - 10) * lc + gr * 255
+        const tb = 13 + (238 - 13) * lc + gr * 255
+        d[i] = d[i] + (Math.max(0, Math.min(255, tr)) - d[i]) * k
+        d[i + 1] = d[i + 1] + (Math.max(0, Math.min(255, tg)) - d[i + 1]) * k
+        d[i + 2] = d[i + 2] + (Math.max(0, Math.min(255, tb)) - d[i + 2]) * k
+      } else {
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        const sr = Math.max(0, l + (r - l) * 0.93)
+        const sg = Math.max(0, l + (g - l) * 0.93)
+        const sb = Math.max(0, l + (b - l) * 0.93)
+        const toe = (v: number) => v + 0.03 * Math.max(0, 1 - v / 0.45)
+        const tr = toe(sr) * 1.01
+        const tg = toe(sg) * 0.995
+        const tb = toe(sb) * 0.968
+        const gr = n * 0.03 * (0.25 + 0.75 * 4 * l * (1 - l))
+        d[i] = d[i] + (Math.max(0, Math.min(255, (tr + gr) * 255)) - d[i]) * k
+        d[i + 1] = d[i + 1] + (Math.max(0, Math.min(255, (tg + gr) * 255)) - d[i + 1]) * k
+        d[i + 2] = d[i + 2] + (Math.max(0, Math.min(255, (tb + gr) * 255)) - d[i + 2]) * k
+      }
+    }
+    workCtx.putImageData(img, 0, 0)
+    targetCtx.drawImage(work, 0, 0, width, height)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Public reusable GPU filter processor
+// ---------------------------------------------------------------------------
+
+export function createFilterProcessor(): FilterProcessor {
+  const fallback2D = makeCanvas2DFallback()
+  const glCanvas = document.createElement('canvas')
+  let gl: WebGL2RenderingContext | null = null
+  let lost = false
+  let disposed = false
+
+  type GlState = {
+    vao: WebGLVertexArrayObject
+    bloomHProg: WebGLProgram
+    bloomVProg: WebGLProgram
+    compProg: WebGLProgram
+    srcTex: WebGLTexture
+    bloomATex: WebGLTexture
+    bloomBTex: WebGLTexture
+    bloomAFbo: WebGLFramebuffer
+    bloomBFbo: WebGLFramebuffer
+    uBloomH: Record<string, WebGLUniformLocation | null>
+    uBloomV: Record<string, WebGLUniformLocation | null>
+    uComp: Record<string, WebGLUniformLocation | null>
+    curW: number
+    curH: number
+    curBW: number
+    curBH: number
+  }
+
+  let state: GlState | null = null
+
+  function destroyGlResources() {
+    if (!gl || !state) {
+      state = null
+      return
+    }
+    gl.deleteTexture(state.srcTex)
+    gl.deleteTexture(state.bloomATex)
+    gl.deleteTexture(state.bloomBTex)
+    gl.deleteFramebuffer(state.bloomAFbo)
+    gl.deleteFramebuffer(state.bloomBFbo)
+    gl.deleteProgram(state.bloomHProg)
+    gl.deleteProgram(state.bloomVProg)
+    gl.deleteProgram(state.compProg)
+    gl.deleteVertexArray(state.vao)
+    state = null
+  }
+
+  function initGlResources(ctx: WebGL2RenderingContext): GlState {
+    const vao = ctx.createVertexArray()!
+    const bloomHProg = createProgram(ctx, VERT_SRC, BLOOM_H_FRAG)
+    const bloomVProg = createProgram(ctx, VERT_SRC, BLOOM_V_FRAG)
+    const compProg = createProgram(ctx, VERT_SRC, COMPOSITE_FRAG)
+    const srcTex = createTexture(ctx, 1, 1)
+    const bloomATex = createTexture(ctx, 1, 1)
+    const bloomBTex = createTexture(ctx, 1, 1)
+    const bloomAFbo = createFbo(ctx, bloomATex)
+    const bloomBFbo = createFbo(ctx, bloomBTex)
+
+    const loc = (prog: WebGLProgram, names: string[]) =>
+      Object.fromEntries(names.map((n) => [n, ctx.getUniformLocation(prog, n)]))
+
+    return {
+      vao,
+      bloomHProg,
+      bloomVProg,
+      compProg,
+      srcTex,
+      bloomATex,
+      bloomBTex,
+      bloomAFbo,
+      bloomBFbo,
+      uBloomH: loc(bloomHProg, ['uSrc', 'uMode', 'uStep']),
+      uBloomV: loc(bloomVProg, ['uBloomH', 'uStep']),
+      uComp: loc(compProg, [
+        'uSrc',
+        'uBloom',
+        'uMode',
+        'uSubMode',
+        'uResolution',
+        'uRefScale',
+        'uCellPx',
+        'uIntensity',
+        'uTime',
+        'uDark',
+        'uMid',
+        'uCore',
+        'uHalo',
+      ]),
+      curW: 0,
+      curH: 0,
+      curBW: 0,
+      curBH: 0,
+    }
+  }
+
+  const onContextLost = (e: Event) => {
+    e.preventDefault()
+    lost = true
+    state = null
+  }
+  const onContextRestored = () => {
+    if (disposed || !gl) return
+    lost = false
+    try {
+      state = initGlResources(gl)
+    } catch {
+      lost = true
+      state = null
+    }
+  }
+
+  try {
+    const context = glCanvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    })
+    if (context) {
+      gl = context
+      glCanvas.addEventListener('webglcontextlost', onContextLost)
+      glCanvas.addEventListener('webglcontextrestored', onContextRestored)
+      state = initGlResources(gl)
+    }
+  } catch {
+    destroyGlResources()
+    gl = null
+    state = null
+  }
+
+  function ensureSize(ctx: WebGL2RenderingContext, s: GlState, width: number, height: number) {
+    const bw = Math.max(1, Math.ceil(width / 4))
+    const bh = Math.max(1, Math.ceil(height / 4))
+    if (s.curW === width && s.curH === height && s.curBW === bw && s.curBH === bh) return
+    glCanvas.width = width
+    glCanvas.height = height
+    ctx.bindTexture(ctx.TEXTURE_2D, s.bloomATex)
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, bw, bh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
+    ctx.bindTexture(ctx.TEXTURE_2D, s.bloomBTex)
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, bw, bh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
+    s.curW = width
+    s.curH = height
+    s.curBW = bw
+    s.curBH = bh
+  }
+
+  return {
+    get backend(): 'webgl2' | 'canvas2d' {
+      return gl && state && !lost ? 'webgl2' : 'canvas2d'
+    },
+
+    process(source, targetCtx, width, height, opts, timeSec = 0) {
+      if (disposed || width <= 0 || height <= 0) return
+      const filter = resolveVideoFilter(opts.filter)
+      const resolved = {
+        intensity: Math.max(0, Math.min(1, opts.intensity ?? (filter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1))),
+        dotsSize: Math.max(0, Math.min(1, opts.dotsSize ?? DEFAULT_DOTS_SIZE)),
+        dotsColorMode: opts.dotsColorMode ?? DEFAULT_DOTS_COLOR,
+        monitorScheme: opts.monitorScheme ?? DEFAULT_MONITOR_SCHEME,
+        phosphorScheme: opts.phosphorScheme ?? 'green',
+        phosphorMode: opts.phosphorMode ?? 'dot',
+        phosphorDensity: opts.phosphorDensity ?? 'med',
+      }
+
+      if (filter === 'none' || resolved.intensity <= 0.001) {
+        targetCtx.drawImage(source, 0, 0, width, height)
+        return
+      }
+
+      if (!gl || !state || lost) {
+        fallback2D(source, targetCtx, width, height, filter, resolved, timeSec)
+        return
+      }
+
+      try {
+        ensureSize(gl, state, width, height)
+        const mode = modeInt(filter, resolved.phosphorMode)
+        const refScale = height / 1920
+        const aspect = width / height
+
+        gl.bindVertexArray(state.vao)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, state.srcTex)
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
+
+        // Skip bloom blur passes entirely for razor-crisp `dots` mode
+        if (filter !== 'dots') {
+          const radiusV =
+            filter === 'godrays'
+              ? 0.0085
+              : filter === 'film'
+                ? 0.0052
+                : filter === 'monitor'
+                  ? 0.0038
+                  : filter === 'phosphor'
+                    ? resolved.phosphorMode === 'dither'
+                      ? 0.0032
+                      : 0.0046
+                    : 0.0036
+          const stepX = radiusV / Math.max(aspect, 0.01)
+          const stepY = radiusV
+
+          gl.bindFramebuffer(gl.FRAMEBUFFER, state.bloomAFbo)
+          gl.viewport(0, 0, state.curBW, state.curBH)
+          gl.useProgram(state.bloomHProg)
+          gl.uniform1i(state.uBloomH.uSrc, 0)
+          gl.uniform1i(state.uBloomH.uMode, mode)
+          gl.uniform2f(state.uBloomH.uStep, stepX, 0)
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+          gl.bindFramebuffer(gl.FRAMEBUFFER, state.bloomBFbo)
+          gl.viewport(0, 0, state.curBW, state.curBH)
+          gl.useProgram(state.bloomVProg)
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, state.bloomATex)
+          gl.uniform1i(state.uBloomV.uBloomH, 0)
+          gl.uniform2f(state.uBloomV.uStep, 0, stepY)
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+        }
+
+        // Pass 3: Optical composite to default framebuffer
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.viewport(0, 0, width, height)
+        gl.useProgram(state.compProg)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, state.srcTex)
+        gl.uniform1i(state.uComp.uSrc, 0)
+        gl.activeTexture(gl.TEXTURE1)
+        gl.bindTexture(gl.TEXTURE_2D, state.bloomBTex)
+        gl.uniform1i(state.uComp.uBloom, 1)
+
+        let cellPx = 12 * refScale
+        let subMode = 0
+        let dark: RGB = [0, 0, 0]
+        let mid: RGB = [1, 1, 1]
+        let core: RGB = [1, 1, 1]
+        let halo: RGB = [1, 1, 1]
+
+        if (filter === 'dots') {
+          cellPx = (9 + (32 - 9) * resolved.dotsSize) * (width / 1080)
+          subMode = resolved.dotsColorMode === 'color' ? 1 : 0
+        } else if (filter === 'monitor') {
+          cellPx = width / 101
+          const ms = getMonitorColors(resolved.monitorScheme)
+          subMode = ms.isRainbow ? 1 : 0
+          dark = ms.dark
+          mid = ms.mid
+          core = ms.core
+          halo = ms.mid
+        } else if (filter === 'phosphor') {
+          const cellRef =
+            resolved.phosphorMode === 'crt'
+              ? CRT_SCAN_REF[resolved.phosphorDensity]
+              : resolved.phosphorMode === 'dither'
+                ? DITHER_CELL_REF[resolved.phosphorDensity]
+                : DOT_PITCH_REF[resolved.phosphorDensity]
+          cellPx = cellRef * refScale
+          const ps = getPhosphorColors(resolved.phosphorScheme)
+          dark = ps.dark
+          mid = ps.mid
+          core = ps.core
+          halo = ps.halo
+        }
+
+        gl.uniform1i(state.uComp.uMode, mode)
+        gl.uniform1i(state.uComp.uSubMode, subMode)
+        gl.uniform2f(state.uComp.uResolution, width, height)
+        gl.uniform1f(state.uComp.uRefScale, refScale)
+        gl.uniform1f(state.uComp.uCellPx, cellPx)
+        gl.uniform1f(state.uComp.uIntensity, resolved.intensity)
+        gl.uniform1f(state.uComp.uTime, timeSec)
+        gl.uniform3f(state.uComp.uDark, dark[0], dark[1], dark[2])
+        gl.uniform3f(state.uComp.uMid, mid[0], mid[1], mid[2])
+        gl.uniform3f(state.uComp.uCore, core[0], core[1], core[2])
+        gl.uniform3f(state.uComp.uHalo, halo[0], halo[1], halo[2])
+
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        gl.bindVertexArray(null)
+
+        targetCtx.drawImage(glCanvas, 0, 0, width, height)
+      } catch {
+        fallback2D(source, targetCtx, width, height, filter, resolved, timeSec)
+      }
+    },
+
+    dispose() {
+      if (disposed) return
+      disposed = true
+      glCanvas.removeEventListener('webglcontextlost', onContextLost)
+      glCanvas.removeEventListener('webglcontextrestored', onContextRestored)
+      destroyGlResources()
+      gl = null
+      glCanvas.width = 0
+      glCanvas.height = 0
+    },
+  }
+}
+
+/** Draws darken overlay, film grain, vignette, and letterbox bars identically across preview & export. */
+export function drawOverlays(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  opts: {
+    darkOverlay: number
+    grain: number
+    vignette: boolean
+    barShare: number
+    grainPattern: CanvasPattern | null
+    vignetteGradient: CanvasGradient
+  },
+) {
+  if (opts.darkOverlay > 0) {
+    ctx.fillStyle = `rgb(0 0 0 / ${opts.darkOverlay / 100})`
+    ctx.fillRect(0, 0, width, height)
+  }
+  if (opts.grain > 0 && opts.grainPattern) {
+    ctx.save()
+    ctx.globalAlpha = (opts.grain / 100) * 0.38
+    ctx.globalCompositeOperation = 'overlay'
+    const ox = (Math.random() * 128) | 0
+    const oy = (Math.random() * 128) | 0
+    ctx.translate(ox, oy)
+    ctx.fillStyle = opts.grainPattern
+    ctx.fillRect(-ox, -oy, width + ox, height + oy)
+    ctx.restore()
+  }
+  if (opts.vignette) {
+    ctx.fillStyle = opts.vignetteGradient
+    ctx.fillRect(0, 0, width, height)
+  }
+  if (opts.barShare > 0) {
+    const bar = Math.round(height * opts.barShare)
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(0, 0, width, bar)
+    ctx.fillRect(0, height - bar, width, bar)
+  }
+}

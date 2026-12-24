@@ -13,19 +13,29 @@ import {
   type Clip,
   type ClipColor,
 } from '../api'
-import { formatTime } from '../trim'
 import FileDrop from './FileDrop'
 
 const COLORS: Record<ClipColor, string> = {
-  red: '#e5484d',
-  orange: '#f2873a',
-  yellow: '#f5d13d',
-  green: '#46a758',
-  teal: '#2fb5ab',
-  blue: '#3e7bfa',
-  purple: '#8e5cf0',
-  pink: '#ec5fa5',
-  mono: 'linear-gradient(135deg, #fff 50%, #222 50%)',
+  red: '#f5484d',
+  orange: '#f2853a',
+  yellow: '#e8c33d',
+  green: '#3ecf74',
+  teal: '#38c5bb',
+  blue: '#4f8dff',
+  purple: '#a05ce8',
+  pink: '#f06bb4',
+  mono: 'linear-gradient(135deg, #f2f2f2 0 50%, #2a2a2e 50% 100%)',
+}
+const GLOW: Record<ClipColor, string> = {
+  red: '#f5484d',
+  orange: '#f2853a',
+  yellow: '#e8c33d',
+  green: '#3ecf74',
+  teal: '#38c5bb',
+  blue: '#4f8dff',
+  purple: '#a05ce8',
+  pink: '#f06bb4',
+  mono: '#c9c9d1',
 }
 
 type Props = {
@@ -158,14 +168,14 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
 
   return (
     <div className="space-y-4">
-      <label className="flex items-center gap-3 text-sm">
-        <span className="whitespace-nowrap text-zinc-400">Add to pack</span>
+      <label className="flex items-center gap-3 text-xs">
+        <span className="whitespace-nowrap text-white/45">Add to pack</span>
         <input
           list="packs"
           value={tag}
           disabled={busy !== null}
           onChange={(e) => setTag(e.target.value)}
-          className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2 py-1.5"
+          className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0a0a0b] px-2.5 py-1.5 text-xs text-white/85 focus:border-white/30 focus:outline-none"
         />
         <datalist id="packs">
           {[...new Set([...tags, 'my-footage', 'studio', 'b-roll'])].map((t) => (
@@ -185,7 +195,7 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       />
 
       {errors.length > 0 && (
-        <ul role="alert" className="space-y-1 rounded-md bg-red-500/15 px-3 py-2 text-sm break-words text-red-300">
+        <ul role="alert" className="space-y-1 rounded-lg bg-red-500/15 px-3 py-2 text-xs break-words text-red-300">
           {errors.map((e, i) => (
             <li key={i}>{e}</li>
           ))}
@@ -193,14 +203,16 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       )}
 
       {tags.length > 1 && (
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by pack">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by pack">
           {[null, ...tags].map((t) => (
             <button
               key={t ?? ''}
               aria-pressed={activeFilter === t}
               onClick={() => setFilter(t)}
-              className={`max-w-full truncate rounded-full border px-3 py-1 text-xs ${
-                activeFilter === t ? 'border-accent text-accent' : 'border-line text-zinc-400 hover:text-ink'
+              className={`max-w-full truncate rounded-full border px-2.5 py-1 text-[9.5px] font-semibold tracking-[0.1em] uppercase transition ${
+                activeFilter === t
+                  ? 'border-white/40 bg-white/[0.08] text-white'
+                  : 'border-white/[0.08] bg-white/[0.03] text-white/45 hover:border-white/[0.2] hover:text-white'
               }`}
             >
               {t ?? 'All'} {t ? clips!.filter((c) => c.pack_tag === t).length : clips!.length}
@@ -210,13 +222,13 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       )}
 
       {excluded && tags.length > 1 && (
-        <ul className="space-y-1.5 text-sm" aria-label="Packs used for this song">
+        <ul className="space-y-1.5 text-xs" aria-label="Packs used for this song">
           {tags.map((t) => {
             const pack = clips!.filter((c) => c.pack_tag === t)
             const used = pack.filter((c) => !left.has(c.id)).length
             return (
               <li key={t}>
-                <label className="flex cursor-pointer items-center gap-3">
+                <label className="flex cursor-pointer items-center gap-3 text-white/85">
                   <input
                     type="checkbox"
                     checked={used > 0}
@@ -224,10 +236,10 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                       if (box) box.indeterminate = used > 0 && used < pack.length
                     }}
                     onChange={() => setUsed(pack, used < pack.length)}
-                    className="size-4 accent-accent"
+                    className="size-4 accent-white"
                   />
                   <span className="min-w-0 flex-1 truncate">{t}</span>
-                  <span className="text-xs text-zinc-400 tabular-nums">
+                  <span className="text-[11px] text-white/45 tabular-nums">
                     {used} of {pack.length}
                   </span>
                 </label>
@@ -238,7 +250,7 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       )}
 
       {Boolean(clips?.length) && (
-        <div className="space-y-2 rounded-lg border border-line p-3 text-sm">
+        <div className="space-y-2 rounded-2xl border border-white/[0.12] bg-[#0d0d0d] p-3 text-xs">
           <div className="flex items-center gap-2">
             <select
               aria-label="Board"
@@ -247,11 +259,11 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                 setBoardId(e.target.value || null)
                 setViewingBoard(Boolean(e.target.value))
               }}
-              className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2 py-1.5"
+              className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0a0a0b] px-2.5 py-1.5 text-xs text-white/85 focus:border-white/30 focus:outline-none"
             >
-              <option value="">No board open</option>
+              <option value="" className="bg-[#0a0a0b] text-white">No board open</option>
               {boards.map((b) => (
-                <option key={b.id} value={b.id}>
+                <option key={b.id} value={b.id} className="bg-[#0a0a0b] text-white">
                   {b.name}
                 </option>
               ))}
@@ -260,19 +272,19 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
               <button
                 aria-label={`Delete board ${board.name}`}
                 onClick={() => removeBoard(board)}
-                className="rounded p-1.5 text-zinc-400 hover:text-red-300"
+                className="rounded-lg p-1.5 text-white/45 transition hover:bg-white/[0.06] hover:text-red-300"
               >
                 <Trash2 size={14} aria-hidden />
               </button>
             )}
           </div>
           {board ? (
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-white/45">
               <input
                 type="checkbox"
                 checked={viewingBoard}
                 onChange={(e) => setViewingBoard(e.target.checked)}
-                className="size-4 accent-accent"
+                className="size-4 accent-white"
               />
               Show only this board. Untick to add more clips with the bookmark button.
             </label>
@@ -290,16 +302,18 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                 maxLength={40}
                 value={newBoard}
                 onChange={(e) => setNewBoard(e.target.value)}
-                className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2 py-1.5 placeholder:text-zinc-400"
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0a0a0b] px-2.5 py-1.5 text-xs text-white/85 placeholder:text-white/25 focus:border-white/30 focus:outline-none"
               />
-              <button className="rounded-md border border-line px-3 hover:bg-white/5">Create</button>
+              <button className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 text-[10px] font-semibold tracking-[0.1em] text-white/75 uppercase transition hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white">
+                Create
+              </button>
             </form>
           )}
         </div>
       )}
 
       {(colors.length > 1 || activeColor) && (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by color">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by color">
           {colors.map((name) => (
             <button
               key={name}
@@ -307,9 +321,13 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
               title={name === 'mono' ? 'black and white' : name}
               aria-pressed={activeColor === name}
               onClick={() => setColor(activeColor === name ? null : name)}
-              style={{ background: COLORS[name] }}
-              className={`size-6 rounded-full border border-white/20 ${
-                activeColor === name ? 'outline-2 outline-offset-2 outline-ink' : ''
+              style={
+                activeColor === name
+                  ? { background: COLORS[name], boxShadow: `0 0 10px -1px ${GLOW[name]}` }
+                  : { background: COLORS[name] }
+              }
+              className={`size-[18px] rounded-full border transition ${
+                activeColor === name ? 'scale-110 border-white' : 'border-white/15 hover:scale-105'
               }`}
             />
           ))}
@@ -319,33 +337,33 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       {excluded && narrowed && shown.length > 0 && (
         <button
           onClick={() => useOnly(shown)}
-          className="w-full rounded-md border border-accent px-3 py-2 text-sm text-accent hover:bg-accent/10"
+          className="w-full rounded-lg border border-white/25 bg-white/[0.06] px-3 py-2 text-[10px] font-semibold tracking-[0.1em] text-white uppercase transition hover:border-white/40 hover:bg-white/[0.1]"
         >
           Use only {shown.length === 1 ? 'this clip' : `these ${shown.length} clips`}
         </button>
       )}
       {viewingBoard && board && board.clips.length === 0 && (
-        <p className="text-center text-sm text-zinc-400">This board is empty.</p>
+        <p className="text-center text-xs text-white/45">This board is empty.</p>
       )}
 
       {excluded && shown.length > 0 && (
-        <div className="flex items-center gap-3 text-xs text-zinc-400">
+        <div className="flex items-center gap-3 text-xs text-white/45">
           <span className="flex-1">
             Using {usedCount} of {clips!.length} clips. Click a clip to include or skip it.
           </span>
-          <button className="underline hover:text-ink" onClick={() => setUsed(shown, true)}>
+          <button className="underline transition hover:text-white" onClick={() => setUsed(shown, true)}>
             All
           </button>
-          <button className="underline hover:text-ink" onClick={() => setUsed(shown, false)}>
+          <button className="underline transition hover:text-white" onClick={() => setUsed(shown, false)}>
             None
           </button>
         </div>
       )}
 
-      <ul className="grid grid-cols-3 gap-2">
+      <ul className="grid grid-cols-3 gap-1.5">
         {shown.map((clip) => (
           <li key={clip.id} className="group min-w-0">
-            <div className="relative aspect-[9/16] overflow-hidden rounded-md bg-black">
+            <div className="relative aspect-[9/14] overflow-hidden rounded-[10px] bg-[#141416] shadow-[0_0_0_1px_rgba(255,255,255,0.08)]">
               <img
                 src={thumbUrl(clip.id)}
                 alt=""
@@ -358,11 +376,11 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                   aria-checked={!left.has(clip.id)}
                   aria-label={`Use ${clip.name}`}
                   onClick={() => setUsed([clip], left.has(clip.id))}
-                  className="absolute inset-0 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                  className="absolute inset-0 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/70"
                 >
                   <span
                     className={`absolute top-1 left-1 flex size-5 items-center justify-center rounded-full border ${
-                      left.has(clip.id) ? 'border-white/70 bg-black/50' : 'border-accent bg-accent text-bg'
+                      left.has(clip.id) ? 'border-white/70 bg-black/50' : 'border-white bg-white text-black'
                     }`}
                   >
                     {!left.has(clip.id) && <Check size={13} strokeWidth={3} aria-hidden />}
@@ -381,28 +399,28 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                         : [...board.clips, clip.id],
                     })
                   }
-                  className="absolute right-1 bottom-1 rounded bg-black/70 p-1.5 hover:text-accent"
+                  className="absolute right-1 bottom-1 rounded bg-black/70 p-1.5 text-white/75 transition hover:text-white"
                 >
                   <Bookmark
                     size={14}
                     aria-hidden
-                    className={board.clips.includes(clip.id) ? 'fill-accent text-accent' : ''}
+                    className={board.clips.includes(clip.id) ? 'fill-white text-white' : ''}
                   />
                 </button>
               )}
-              <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/70 px-1 text-xs tabular-nums">
-                {formatTime(clip.duration)}
+              <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] font-semibold text-white/90 tabular-nums backdrop-blur-[2px]">
+                {Math.max(1, Math.round(clip.duration))}s
               </span>
               <button
                 aria-label={`Delete ${clip.name}`}
                 onClick={() => remove(clip)}
-                className="absolute top-1 right-1 rounded bg-black/70 p-1.5 opacity-0 group-hover:opacity-100 hover:text-red-300 focus-visible:opacity-100"
+                className="absolute top-1 right-1 rounded bg-black/70 p-1.5 text-white/75 opacity-0 transition group-hover:opacity-100 hover:text-red-300 focus-visible:opacity-100"
               >
                 <Trash2 size={14} aria-hidden />
               </button>
             </div>
             <p
-              className="mt-1 truncate text-xs text-zinc-400"
+              className="mt-1 truncate text-[10px] text-white/45"
               title={`${clip.name} · ${clip.width}×${clip.height} · ${clip.fps} fps · ${clip.pack_tag}`}
             >
               {clip.name}

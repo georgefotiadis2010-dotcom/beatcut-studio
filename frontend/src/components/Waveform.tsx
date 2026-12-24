@@ -24,8 +24,8 @@ export default function Waveform({ buffer, trim, playing, position, onChange }: 
     const wave = WaveSurfer.create({
       container: container.current!,
       height: 88,
-      waveColor: '#71717a',
-      progressColor: '#71717a',
+      waveColor: 'rgba(255,255,255,0.28)',
+      progressColor: 'rgba(255,255,255,0.72)',
       cursorWidth: 0,
       interact: false,
       normalize: true,
@@ -38,7 +38,7 @@ export default function Waveform({ buffer, trim, playing, position, onChange }: 
     wave.on('ready', () => {
       region.current = regions.addRegion({
         ...latest.current.trim,
-        color: 'rgba(255, 122, 89, 0.28)',
+        color: 'rgba(255,255,255,0.12)',
         drag: true,
         resize: true,
       })
@@ -75,8 +75,13 @@ export default function Waveform({ buffer, trim, playing, position, onChange }: 
       <div
         ref={playhead}
         hidden={!playing}
-        className="pointer-events-none absolute inset-y-0 z-10 w-px bg-ink"
-      />
+        className="pointer-events-none absolute inset-y-0 z-10 w-px bg-white shadow-[0_0_10px_rgba(255,255,255,0.7)]"
+      >
+        <span
+          aria-hidden
+          className="absolute -top-[5px] left-1/2 -translate-x-1/2 border-x-[4px] border-t-[6px] border-x-transparent border-t-white drop-shadow-[0_0_6px_rgba(255,255,255,0.65)]"
+        />
+      </div>
     </div>
   )
 }

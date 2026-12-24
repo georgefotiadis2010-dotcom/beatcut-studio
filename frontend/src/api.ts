@@ -1,5 +1,24 @@
 import type captions from './captions.json'
 import { blobUrl } from './web/blobs'
+import type {
+  ActiveVideoFilter,
+  DotsColorMode,
+  MonitorScheme,
+  PhosphorDensity,
+  PhosphorMode,
+  PhosphorScheme,
+  VideoFilter,
+} from './web/filters'
+
+export type {
+  ActiveVideoFilter,
+  DotsColorMode,
+  MonitorScheme,
+  PhosphorDensity,
+  PhosphorMode,
+  PhosphorScheme,
+  VideoFilter,
+}
 
 /** True in the GitHub Pages version, where everything runs inside the browser. */
 export const IN_BROWSER = import.meta.env.MODE === 'web'
@@ -19,7 +38,7 @@ export type Lyrics = {
 export type CaptionStyle = keyof typeof captions
 
 export type Style = {
-  cut_density: '1' | '2' | '4' | 'dynamic'
+  cut_density: '0.5' | '1' | '2' | '4' | 'dynamic'
   hook_text: string
   /** Extra hooks; versions take turns through hook_text and these. */
   more_hooks: string[]
@@ -30,10 +49,21 @@ export type Style = {
   show: 'both' | 'lyrics' | 'hook' | 'none'
   text_color: string
   accent: string
+  invert?: boolean
+  lyric_scale?: number
   safe_zone: boolean
   beat_zoom: boolean
   dark_overlay: number
   bars: boolean
+  bar_mode?: 'cinematic' | 'subtle'
+  video_filter?: VideoFilter
+  dots_size?: number
+  dots_color?: DotsColorMode
+  monitor_scheme?: MonitorScheme
+  phosphor_scheme?: PhosphorScheme
+  phosphor_mode?: PhosphorMode
+  phosphor_density?: PhosphorDensity
+  filter_intensity?: number
   grain: number
   vignette: boolean
   ending: boolean
@@ -64,6 +94,28 @@ export type Project = {
   style: Style
   excluded_clips?: string[]
   cover?: string
+  energy_curve: number[]
+  variations?: Variation[]
+  active_variation?: number
+}
+
+export type Variation = {
+  hook: string
+  look: CaptionStyle
+  color?: string
+  invert?: boolean
+  bars?: boolean
+  bar_mode?: 'cinematic' | 'subtle'
+  show?: Style['show']
+  filter?: VideoFilter
+  dots_size?: number
+  dots_color?: DotsColorMode
+  monitor_scheme?: MonitorScheme
+  phosphor_scheme?: PhosphorScheme
+  phosphor_mode?: PhosphorMode
+  phosphor_density?: PhosphorDensity
+  filter_intensity?: number
+  shots: { clip: string; start: number }[]
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
@@ -179,6 +231,13 @@ export function uploadClips(files: File[], packTag: string) {
 
 export const saveExcludedClips = (id: string, excluded: string[]) =>
   send<{ excluded: string[] }>('PUT', `/projects/${id}/clips`, { excluded })
+export const saveVariations = (id: string, variations: Variation[], active: number) =>
+  send<{ variations: Variation[]; active: number }>('PUT', `/projects/${id}/variations`, { variations, active })
+export const clipUrl = (id: string) => (IN_BROWSER ? blobUrl(`clip/${id}`) : `/api/clips/${id}/preview`)
+export const getHealth = () =>
+  IN_BROWSER
+    ? Promise.resolve({ ffmpeg_ok: true, captions_ok: true })
+    : request<{ ffmpeg_ok: boolean; captions_ok: boolean }>('/health')
 
 export type RenderStatus = {
   state: 'idle' | 'running' | 'done' | 'cancelled' | 'error'

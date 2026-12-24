@@ -61,6 +61,18 @@ def build_beat_plan(
         def step_at(beat: float) -> int:
             energy = energy_curve[min(int(beat), len(energy_curve) - 1)]
             return 1 if energy >= high else 2 if energy >= medium else 4
+    elif cut_density == "0.5":
+        # A cut on every beat and halfway between neighbouring beats.
+        halves: list[float] = []
+        for beat, nxt in zip(inside, inside[1:]):
+            halves.append(beat)
+            halves.append((beat + nxt) / 2)
+        if inside:
+            halves.append(inside[-1])
+        inside = halves
+
+        def step_at(beat: float) -> int:
+            return 1
     else:
 
         def step_at(beat: float) -> int:

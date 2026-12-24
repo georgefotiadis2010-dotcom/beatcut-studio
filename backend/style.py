@@ -6,13 +6,16 @@ from pydantic import BaseModel, Field
 
 
 CaptionStyle = Literal[
-    "bold", "minimal", "karaoke", "neon", "label", "poster",
+    "simple", "tiktok", "brat", "bold", "subtitle", "blur", "ink",
+    "glitch", "handwritten", "cursive", "elegant", "edgy", "hollow",
+    # legacy aliases kept for backward compatibility with older projects
+    "minimal", "karaoke", "neon", "label", "poster",
     "film", "marker", "signal", "wire", "typed",
 ]
 
 
 class Style(BaseModel):
-    cut_density: Literal["1", "2", "4", "dynamic"] = "2"  # beats per cut
+    cut_density: Literal["0.5", "1", "2", "4", "dynamic"] = "2"  # beats per cut
 
     hook_text: str = Field("", max_length=120)
     # Extra hooks; versions take turns through hook_text and these.
@@ -21,15 +24,30 @@ class Style(BaseModel):
     hook_position: Literal["top", "upper-mid", "center"] = "top"
 
     # Versions take turns through these.
-    caption_styles: list[CaptionStyle] = Field(["bold"], min_length=1)
-    show: Literal["both", "lyrics", "hook", "none"] = "both"
+    caption_styles: list[CaptionStyle] = Field(["blur", "brat", "bold"], min_length=1)
+    show: Literal["both", "lyrics", "hook", "none"] = "lyrics"
     text_color: str = Field("#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
-    accent: str = Field("#ffd400", pattern=r"^#[0-9a-fA-F]{6}$")
+    accent: str = Field("#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
+    invert: bool = False
+    lyric_scale: float = Field(1.0, ge=0.65, le=1.45)
     safe_zone: bool = True
 
     beat_zoom: bool = True
     dark_overlay: int = Field(15, ge=0, le=50)  # percent
     bars: bool = False  # black strips, like a widescreen film
+    bar_mode: Literal["cinematic", "subtle"] = "cinematic"
+    video_filter: Literal[
+        "none", "dots", "godrays", "monitor", "bw", "film", "phosphor",
+        # legacy aliases kept for backward compatibility with older projects
+        "mono", "noir", "vhs", "warm", "cool", "dream", "fade", "punch", "sepia",
+    ] = "none"
+    dots_size: float = Field(0.28, ge=0.0, le=1.0)
+    dots_color: Literal["white", "color"] = "white"
+    monitor_scheme: Literal["blue", "ice", "amber", "cyan", "pink", "rgb"] = "ice"
+    phosphor_scheme: Literal["green", "amber", "cyan", "pink", "blue", "mono"] = "green"
+    phosphor_mode: Literal["dot", "crt", "dither"] = "dot"
+    phosphor_density: Literal["fine", "med", "bold"] = "med"
+    filter_intensity: float = Field(1.0, ge=0.0, le=1.0)
     grain: int = Field(0, ge=0, le=100)  # percent
     vignette: bool = False
 

@@ -4,10 +4,19 @@ import {
   Output, VideoSampleSink, canEncodeAudio, canEncodeVideo, type VideoSample,
 } from 'mediabunny'
 import { captionPainter, HEIGHT, makeEndingCard, WIDTH } from './captions'
+import {
+  createFilterProcessor,
+  DEFAULT_DOTS_COLOR,
+  DEFAULT_DOTS_SIZE,
+  DEFAULT_GODRAYS_INTENSITY,
+  DEFAULT_MONITOR_SCHEME,
+  drawOverlays,
+  getBarShare,
+  makeGrainCanvas,
+  resolveVideoFilter,
+} from './filters'
 import { endingStart, FPS, toFrames } from './plan'
 import type { Recipe } from './store'
-
-const BAR_SHARE = 0.11
 
 export class Cancelled extends Error {}
 
@@ -44,18 +53,8 @@ async function* framesOf(sink: VideoSampleSink, first: number, end: number, star
   yield* sink.samplesAtTimestamps(times)
 }
 
-/** Random light and dark specks, moved around for each frame. */
-function makeGrain(percent: number): HTMLCanvasElement {
-  const canvas = Object.assign(document.createElement('canvas'), { width: 512, height: 512 })
-  const ctx = canvas.getContext('2d')!, image = ctx.createImageData(512, 512)
-  for (let i = 0; i < image.data.length; i += 4) {
-    const amount = (Math.random() - 0.5) * percent * 0.3
-    image.data.fill(amount > 0 ? 255 : 0, i, i + 3)
-    image.data[i + 3] = Math.round(Math.abs(amount) * 2)
-  }
-  ctx.putImageData(image, 0, 0)
-  return canvas
-}
+/** Random grain texture sized to the export frame. */
+const makeGrain = (percent: number) => makeGrainCanvas(percent > 0 ? 512 : 16)
 
 export async function renderVideo({ recipe, song, cover, clips, onProgress, cancelled }: Job): Promise<{ file: Blob; thumb: Blob }> {
   const { style, plan, trim, draft } = recipe
@@ -74,7 +73,32 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   ctx.imageSmoothingQuality = 'high'
   const ending = style.ending && cover ? endingStart(plan, style.ending_seconds) : null
   const card = ending === null ? null : makeEndingCard(await createImageBitmap(cover!))
-  const drawText = captionPainter({ words: recipe.words, hook: recipe.hook, look: recipe.look, style, ending })
+  const barShare = getBarShare(style.bars, style.bar_mode)
+  const videoFilter = resolveVideoFilter(style.video_filter)
+  const dotsSize = style.dots_size ?? DEFAULT_DOTS_SIZE
+  const dotsColorMode = style.dots_color ?? DEFAULT_DOTS_COLOR
+  const monitorScheme = style.monitor_scheme ?? DEFAULT_MONITOR_SCHEME
+  const phosphorScheme = style.phosphor_scheme ?? 'green'
+  const phosphorMode = style.phosphor_mode ?? 'dot'
+  const phosphorDensity = style.phosphor_density ?? 'med'
+  const filterIntensity = style.filter_intensity ?? (videoFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
+  const processor = videoFilter !== 'none' ? createFilterProcessor() : null
+  const stagingCanvas = processor ? Object.assign(document.createElement('canvas'), { width, height }) : null
+  const stagingCtx = stagingCanvas ? stagingCanvas.getContext('2d', { alpha: false })! : null
+  if (stagingCtx) stagingCtx.imageSmoothingQuality = 'high'
+  const drawText = captionPainter({
+    words: recipe.words,
+    hook: recipe.hook,
+    look: recipe.look,
+    style,
+    ending,
+    color: style.text_color,
+    invert: style.invert,
+    bars: style.bars,
+    barShare,
+    show: style.show,
+    lyricScale: style.lyric_scale,
+  })
   const pulses = style.beat_zoom
     ? recipe.downbeats.filter((t) => t >= trim[0] - 0.01 && t < trim[1]).map((t) => Math.round((t - trim[0]) * FPS))
     : []
@@ -126,30 +150,39 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
             const zoom = 1 + 0.04 * pulses.reduce((sum, f) => sum + (frame >= f && frame <= f + 9 ? 1 - (frame - f) / 9 : 0), 0)
             const scale = Math.max(width / sample.displayWidth, height / sample.displayHeight) * zoom
             const w = sample.displayWidth * scale, h = sample.displayHeight * scale
-            sample.draw(ctx, (width - w) / 2, (height - h) / 2, w, h)
+            if (processor && stagingCanvas && stagingCtx) {
+              stagingCtx.fillStyle = '#000000'
+              stagingCtx.fillRect(0, 0, width, height)
+              sample.draw(stagingCtx, (width - w) / 2, (height - h) / 2, w, h)
+              processor.process(
+                stagingCanvas,
+                ctx,
+                width,
+                height,
+                {
+                  filter: videoFilter,
+                  dotsSize,
+                  dotsColorMode,
+                  monitorScheme,
+                  phosphorScheme,
+                  phosphorMode,
+                  phosphorDensity,
+                  intensity: filterIntensity,
+                },
+                time,
+              )
+            } else {
+              sample.draw(ctx, (width - w) / 2, (height - h) / 2, w, h)
+            }
           }
-          if (style.dark_overlay) {
-            ctx.fillStyle = `rgb(0 0 0 / ${style.dark_overlay / 100})`
-            ctx.fillRect(0, 0, width, height)
-          }
-          if (style.vignette) {
-            ctx.fillStyle = vignette
-            ctx.fillRect(0, 0, width, height)
-          }
-          if (grain) {
-            const x = Math.floor(Math.random() * 512), y = Math.floor(Math.random() * 512)
-            ctx.save()
-            ctx.translate(-x, -y)
-            ctx.fillStyle = grain
-            ctx.fillRect(0, 0, width + x, height + y)
-            ctx.restore()
-          }
-          if (style.bars) {
-            const bar = Math.round(height * BAR_SHARE)
-            ctx.fillStyle = '#000000'
-            ctx.fillRect(0, 0, width, bar)
-            ctx.fillRect(0, height - bar, width, bar)
-          }
+          drawOverlays(ctx, width, height, {
+            darkOverlay: style.dark_overlay,
+            grain: style.grain,
+            vignette: style.vignette,
+            barShare,
+            grainPattern: grain,
+            vignetteGradient: vignette,
+          })
         }
         ctx.save()
         ctx.scale(width / WIDTH, height / HEIGHT)
@@ -172,6 +205,11 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
     if (output.state !== 'finalized') await output.cancel().catch(() => {})
     throw e
   } finally {
+    processor?.dispose()
+    if (stagingCanvas) {
+      stagingCanvas.width = 0
+      stagingCanvas.height = 0
+    }
     sample?.close()
     for (const opened of inputs.values()) opened.then(({ input }) => input.dispose(), () => {})
   }

@@ -1,33 +1,78 @@
 import type { Lyrics, Word } from './api'
 import type { Trim } from './trim'
 
-/** Split text into words, sharing the time out by word length. */
+const round = (n: number) => Math.round(n * 1000) / 1000
+const MIN_SPREAD_GAP = 0.005
+
+/** Estimate relative spoken duration of a word using syllables blended with alpha length. */
+function estimateWeight(word: string): number {
+  const clean = word.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!clean) return 0.5
+  const groups = clean.match(/[aeiouy]+/g)
+  let syllables = groups ? groups.length : 1
+  if (clean.length > 3 && /[^aeiouy]e$/.test(clean) && syllables > 1) syllables -= 1
+  if (clean.endsWith('le') && clean.length > 2 && !/[aeiouy]le$/.test(clean)) syllables += 1
+  const lenHint = Math.max(1, clean.length) / 3.5
+  return Math.max(0.75, syllables * 0.65 + lenHint * 0.35)
+}
+
+/** Split text into words, sharing the time out smoothly by estimated syllable weight. */
 export function spreadWords(text: string, start: number, end: number): Word[] {
   const parts = text.split(/\s+/).filter(Boolean)
-  const total = parts.reduce((sum, part) => sum + part.length, 0)
-  let at = start
-  return parts.map((word) => {
-    const from = at
-    at += ((end - start) * word.length) / total
-    return { word, start: round(from), end: round(at) }
+  if (!parts.length || !Number.isFinite(start) || !Number.isFinite(end)) return []
+  const safeStart = Math.max(0, start)
+  const safeEnd = Math.max(safeStart + MIN_SPREAD_GAP, end)
+  const span = safeEnd - safeStart
+  const weights = parts.map(estimateWeight)
+  const total = weights.reduce((sum, w) => sum + w, 0) || parts.length
+  let at = safeStart
+  return parts.map((word, i) => {
+    const from = i === 0 ? safeStart : at
+    at = i === parts.length - 1 ? safeEnd : at + (span * weights[i]) / total
+    const rs = round(from)
+    const re = round(Math.max(from + 0.001, at))
+    return { word, start: rs, end: re > rs ? re : round(rs + 0.001) }
   })
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+}
 
-function parseSrt(text: string): Word[] {
+function cleanCaption(raw: string): string {
+  return decodeEntities(raw)
+    .replace(/<[^>]*>|\{[^}]*\}/g, '')
+    .replace(/[♪♫]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const NON_LYRIC_CUE = /^(?:\[[^\]]*\]|\([^)]*\)|music|instrumental|applause|laughter)$/i
+
+function parseSrtOrVtt(text: string): Word[] {
+  const body = text.replace(/^WEBVTT[^\n]*\n+/i, '')
   const time = String.raw`(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})`
   const range = new RegExp(`^\\s*${time}\\s*-->\\s*${time}`)
   const seconds = (p: string[]) =>
-    Number(p[0] ?? 0) * 3600 + Number(p[1]) * 60 + Number(p[2]) + Number(`0.${p[3]}`)
+    Number(p[0] ?? 0) * 3600 + Number(p[1]) * 60 + Number(p[2]) + Number(`0.${p[3].padEnd(3, '0')}`)
 
-  return text.split(/\n\s*\n/).flatMap((block) => {
+  return body.split(/\n\s*\n/).flatMap((block) => {
     const lines = block.split('\n')
     const at = lines.findIndex((line) => range.test(line))
     if (at < 0) return []
     const parts = lines[at].match(range)!.slice(1)
-    const caption = lines.slice(at + 1).join(' ').replace(/<[^>]*>|\{[^}]*\}/g, '')
-    return spreadWords(caption, seconds(parts.slice(0, 4)), seconds(parts.slice(4)))
+    const caption = cleanCaption(lines.slice(at + 1).join(' '))
+    if (!caption || NON_LYRIC_CUE.test(caption)) return []
+    const from = seconds(parts.slice(0, 4))
+    const to = seconds(parts.slice(4))
+    if (to <= from) return []
+    return spreadWords(caption, from, to)
   })
 }
 
@@ -35,14 +80,16 @@ function parseLrc(text: string): Word[] {
   const seconds = (minutes: string, secs: string) =>
     Number(minutes) * 60 + Number(secs.replace(':', '.'))
   // A positive offset means the lyrics should show earlier.
-  const offset = Number(text.match(/\[offset:\s*([+-]?\d+)\s*\]/i)?.[1] ?? 0) / 1000
+  const rawOffset = Number(text.match(/\[offset:\s*([+-]?\d+)\s*\]/i)?.[1] ?? 0) / 1000
+  const offset = Number.isFinite(rawOffset) ? rawOffset : 0
 
   const lines = text
     .split('\n')
     .flatMap((line) => {
       const stamps = [...line.matchAll(/\[(\d+):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)]
-      const words = line.replace(/\[[^\]]*\]/g, '').trim()
-      return stamps.map((m) => ({ start: seconds(m[1], m[2]) - offset, words }))
+      const words = cleanCaption(line.replace(/\[[^\]]*\]/g, ''))
+      if (!words || NON_LYRIC_CUE.test(words)) return []
+      return stamps.map((m) => ({ start: Math.max(0, seconds(m[1], m[2]) - offset), words }))
     })
     .sort((a, b) => a.start - b.start)
 
@@ -50,44 +97,175 @@ function parseLrc(text: string): Word[] {
     const next = lines[i + 1]?.start ?? Infinity
     // Lines have no end time, so don't stretch a short one over a long gap.
     const lineEnd = (from: number, line: string) =>
-      Math.min(next, from + Math.max(1, line.split(/\s+/).length * 0.6))
+      Math.max(from + 0.1, Math.min(next, from + Math.max(1, line.split(/\s+/).length * 0.6)))
 
     // Enhanced LRC marks each word: "<00:12.30> hello <00:12.80> world"
     const pieces = words.split(/<(\d+):(\d{1,2}(?:[.:]\d{1,3})?)>/)
     if (pieces.length === 1) return spreadWords(words, start, lineEnd(start, words))
     const timed = [{ start, text: pieces[0] }]
     for (let p = 1; p < pieces.length; p += 3) {
-      timed.push({ start: seconds(pieces[p], pieces[p + 1]) - offset, text: pieces[p + 2] })
+      const stamp = Math.max(timed.at(-1)!.start, seconds(pieces[p], pieces[p + 1]) - offset)
+      timed.push({ start: stamp, text: pieces[p + 2] })
     }
-    return timed.flatMap((piece, p) =>
-      spreadWords(piece.text, piece.start, timed[p + 1]?.start ?? lineEnd(piece.start, piece.text.trim())),
-    )
+    return timed.flatMap((piece, p) => {
+      const pieceText = piece.text.trim()
+      if (!pieceText) return []
+      const pieceEnd = Math.max(piece.start + 0.05, timed[p + 1]?.start ?? lineEnd(piece.start, pieceText))
+      return spreadWords(pieceText, piece.start, pieceEnd)
+    })
   })
 }
 
+/** Normalize imported/aligned words so they stay strictly monotonic, non-overlapping, and in bounds. */
+function sanitizeImported(words: Word[], length: number): Word[] {
+  const sorted = words
+    .filter((w) => w.word.trim() && Number.isFinite(w.start) && Number.isFinite(w.end))
+    .map((w) => ({
+      word: w.word.trim(),
+      start: Math.max(0, w.start),
+      end: Math.min(length, w.end),
+    }))
+    .filter((w) => w.start < length && w.end - w.start >= 0.02)
+    .sort((a, b) => a.start - b.start)
+
+  const cleaned: Word[] = []
+  for (const item of sorted) {
+    const prev = cleaned.at(-1)
+    let start = round(item.start)
+    let end = round(Math.min(length, item.end))
+    if (prev && start < prev.start + 0.02) start = round(prev.start + 0.02)
+    if (start >= length) continue
+    if (end <= start + 0.02) end = round(Math.min(length, start + 0.02))
+    if (end <= start) continue
+    if (prev) prev.end = Math.max(round(prev.start + 0.001), Math.min(prev.end, start))
+    cleaned.push({ word: item.word, start, end })
+  }
+  return cleaned
+}
+
 /**
- * Read an .lrc or .srt file. One timed to the full song is kept whole, so it
+ * Read an .lrc, .srt, or .vtt file. One timed to the full song is kept whole, so it
  * works for any section; a shorter one is taken as timed to the current section.
  */
 export function importLyrics(fileName: string, content: string, trim: Trim, songLength: number): Lyrics {
   const text = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
-  const words = /\.srt$/i.test(fileName) ? parseSrt(text) : parseLrc(text)
+  const words = /\.(srt|vtt)$/i.test(fileName) ? parseSrtOrVtt(text) : parseLrc(text)
   if (!words.length) throw new Error('No timed lyrics were found in that file.')
 
   const section = trim.end - trim.start
+  let maxStart = 0
+  for (const w of words) if (w.start > maxStart) maxStart = w.start
   // Files that run past the clip must be timed to the full song.
-  const wholeSong = Math.max(...words.map((w) => w.start)) > section
+  const wholeSong = maxStart > section
   const covers = wholeSong ? { start: 0, end: songLength } : trim
   const length = covers.end - covers.start
-  const inside = words
-    .map((w) => ({
-      word: w.word,
-      start: round(Math.max(0, w.start)),
-      end: round(Math.min(length, w.end)),
-    }))
-    .filter((w) => w.end - w.start >= 0.02)
-    .sort((a, b) => a.start - b.start)
-    .filter((w, i, all) => i === 0 || w.start > all[i - 1].start)
+  const inside = sanitizeImported(words, length)
   if (!inside.length) throw new Error('That file has no lyrics in this song.')
   return { words: inside, trim_start: covers.start, trim_end: covers.end, edited: true }
+}
+
+/**
+ * Spread pasted plain-text lyrics across [0, end - start] with natural line/stanza
+ * pauses and syllable weighting, stripping section labels like [Chorus] or [Verse 1].
+ */
+export function alignPlainLyrics(text: string, start: number, end: number): Word[] {
+  const duration = end - start
+  if (!Number.isFinite(duration) || duration <= 0.1) return []
+  const rawLines = text.replace(/\r\n?/g, '\n').split('\n')
+
+  type LineItem = { words: string[]; weight: number; pauseAfter: number }
+  const lines: LineItem[] = []
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].replace(/^\s*(?:[-•*]|\d+[.)])\s*/, '').trim()
+    if (!line) {
+      const prev = lines.at(-1)
+      if (prev) prev.pauseAfter = Math.max(prev.pauseAfter, 1.8)
+      continue
+    }
+    if (/^\[[^\]]*\]$/.test(line) || /^\((?:verse|chorus|bridge|intro|outro|hook|pre-chorus|x\d+)[^)]*\)$/i.test(line)) {
+      const prev = lines.at(-1)
+      if (prev) prev.pauseAfter = Math.max(prev.pauseAfter, 1.8)
+      continue
+    }
+    const tokens = line.split(/\s+/).filter(Boolean)
+    if (!tokens.length) continue
+    const weight = tokens.reduce((sum, w) => sum + estimateWeight(w), 0)
+    lines.push({ words: tokens, weight, pauseAfter: 0.45 })
+  }
+  if (!lines.length) return []
+  lines.at(-1)!.pauseAfter = 0
+
+  const totalUnits = lines.reduce((sum, l) => sum + l.weight + l.pauseAfter, 0) || 1
+  const out: Word[] = []
+  let cursor = 0
+  for (const line of lines) {
+    const lineSpan = (duration * line.weight) / totalUnits
+    out.push(...spreadWords(line.words.join(' '), cursor, cursor + lineSpan))
+    cursor += lineSpan + (duration * line.pauseAfter) / totalUnits
+  }
+  return sanitizeImported(out, duration)
+}
+
+function groupLines(words: Word[]): Word[][] {
+  const lines: Word[][] = []
+  let current: Word[] = []
+  let chars = 0
+  for (const word of words) {
+    const prev = current.at(-1)
+    const gap = prev ? word.start - prev.end : 0
+    const endsSentence = prev ? /[.!?…]$/.test(prev.word) : false
+    const tooLong = current.length >= 7 || chars + word.word.length > 42
+    if (current.length > 0 && (gap > 0.45 || endsSentence || tooLong)) {
+      lines.push(current)
+      current = []
+      chars = 0
+    }
+    current.push(word)
+    chars += word.word.length + 1
+  }
+  if (current.length) lines.push(current)
+  return lines
+}
+
+function formatSrtTime(sec: number): string {
+  const clamped = Math.max(0, sec)
+  const h = Math.floor(clamped / 3600)
+  const m = Math.floor((clamped % 3600) / 60)
+  const s = Math.floor(clamped % 60)
+  const ms = Math.round((clamped % 1) * 1000)
+  const norm = ms === 1000 ? [h, m, s + 1, 0] : [h, m, s, ms]
+  return `${String(norm[0]).padStart(2, '0')}:${String(norm[1]).padStart(2, '0')}:${String(norm[2]).padStart(2, '0')},${String(norm[3]).padStart(3, '0')}`
+}
+
+function formatLrcTime(sec: number): string {
+  const clamped = Math.max(0, sec)
+  const m = Math.floor(clamped / 60)
+  const s = Math.floor(clamped % 60)
+  const cs = Math.round((clamped % 1) * 100)
+  const norm = cs === 100 ? [m, s + 1, 0] : [m, s, cs]
+  return `${String(norm[0]).padStart(2, '0')}:${String(norm[1]).padStart(2, '0')}.${String(norm[2]).padStart(2, '0')}`
+}
+
+/** Export lyrics to SubRip (.srt) caption format. */
+export function exportSrt(lyrics: Lyrics, offset = 0): string {
+  const lines = groupLines(lyrics.words)
+  return lines
+    .map((line, i) => {
+      const start = formatSrtTime(line[0].start + offset)
+      const end = formatSrtTime(line.at(-1)!.end + offset)
+      const text = line.map((w) => w.word).join(' ')
+      return `${i + 1}\n${start} --> ${end}\n${text}`
+    })
+    .join('\n\n')
+    .concat(lines.length ? '\n' : '')
+}
+
+/** Export lyrics to LRC format (optional title metadata header). */
+export function exportLrc(lyrics: Lyrics, title?: string, offset = 0): string {
+  const header = title ? `[ti:${title.replace(/[\r\n\]]/g, '').trim()}]\n` : ''
+  const lines = groupLines(lyrics.words)
+  const body = lines
+    .map((line) => `[${formatLrcTime(line[0].start + offset)}]${line.map((w) => w.word).join(' ')}`)
+    .join('\n')
+  return `${header}${body}${body ? '\n' : ''}`
 }

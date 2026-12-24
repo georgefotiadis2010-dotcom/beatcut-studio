@@ -6,6 +6,7 @@ import {
 import type { Board, Clip, ClipColor, Lyrics, RenderStatus, Shot, Style, WhisperModel } from '../api'
 import { SAMPLE_RATE, scaleTempo, type Analysis } from './analysis'
 import { register, release } from './blobs'
+import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME } from './filters'
 import { mixDown, replaceSection, transcribe } from './lyrics'
 import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from './plan'
 import { Cancelled, renderVideo, toJpeg } from './render'
@@ -14,8 +15,13 @@ import type { Recipe, StoredClip, StoredProject, StoredVideo } from './store'
 
 const DEFAULT_STYLE: Style = {
   cut_density: '2', hook_text: '', more_hooks: [], hook_size: 84, hook_position: 'top',
-  caption_styles: ['bold'], show: 'both', text_color: '#ffffff', accent: '#ffd400', safe_zone: true,
-  beat_zoom: true, dark_overlay: 15, bars: false, grain: 0, vignette: false,
+  caption_styles: ['blur', 'brat', 'bold'], show: 'lyrics', text_color: '#ffffff', accent: '#ffffff',
+  invert: false, lyric_scale: 1, safe_zone: true,
+  beat_zoom: true, dark_overlay: 10, bars: false, bar_mode: 'cinematic',
+  video_filter: 'none', dots_size: DEFAULT_DOTS_SIZE, dots_color: DEFAULT_DOTS_COLOR,
+  monitor_scheme: DEFAULT_MONITOR_SCHEME, phosphor_scheme: 'green',
+  phosphor_mode: 'dot', phosphor_density: 'med', filter_intensity: 1,
+  grain: 0, vignette: false,
   ending: false, ending_text: '', ending_seconds: 3, variant_count: 3,
 }
 
@@ -241,7 +247,10 @@ async function addClips(files: File[], tag: string) {
 
 async function listClips(): Promise<StoredClip[]> {
   const clips = await store.list('clips')
-  await Promise.all(clips.map(async ({ id }) => register(`thumb/${id}`, await requireFile(`thumb/${id}`))))
+  await Promise.all(clips.map(async ({ id }) => {
+    register(`thumb/${id}`, await requireFile(`thumb/${id}`))
+    register(`clip/${id}`, await requireFile(`clip/${id}`))
+  }))
   return clips.sort((a, b) => b.added_at.localeCompare(a.added_at))
 }
 
@@ -250,6 +259,7 @@ async function deleteClip(id: string) {
   await store.remove('files', `clip/${id}`)
   await store.remove('files', `thumb/${id}`)
   release(`thumb/${id}`)
+  release(`clip/${id}`)
   return { deleted: id }
 }
 
@@ -287,24 +297,56 @@ async function status(id: string): Promise<RenderStatus> {
 async function start(id: string, draft: boolean) {
   const project = await requireProject(id)
   const { trim_start, trim_end, style } = project
-  if (trim_start === null || trim_end === null) throw new Error('Choose a section of the song in the Audio tab first.')
+  if (trim_start === null || trim_end === null) throw new Error('Choose a section of the song first.')
   const excluded = new Set(project.excluded_clips)
   const footage = (await store.list('clips')).filter((c) => !excluded.has(c.id))
-  if (!footage.length) throw new Error('Add or select at least one clip in the Footage tab first.')
+  if (!footage.length) throw new Error('Add or select at least one clip first.')
 
-  const wantsLyrics = style.show === 'both' || style.show === 'lyrics'
-  const words = wantsLyrics ? captionWords(project) : []
   const plan = buildBeatPlan(project.beats, trim_start, trim_end, style.cut_density, project.energy_curve)
   const lengths = toFrames(plan).map((n) => n / FPS)
   const tasks = new Map<number, Recipe>()
-  for (let number = 1; number <= style.variant_count; number++) {
-    const [hook, look] = lookFor(style, number)
+  const known = new Set(footage.map((c) => c.id))
+  const saved = project.variations ?? []
+  const useSaved = saved.length > 0 && saved.every((item) => item.shots.length === plan.length && item.shots.every((s) => known.has(s.clip)))
+  const count = useSaved ? saved.length : style.variant_count
+  const wantsLyrics =
+    useSaved
+      ? saved.some((v) => {
+          const s = v.show ?? style.show
+          return s === 'both' || s === 'lyrics'
+        })
+      : style.show === 'both' || style.show === 'lyrics'
+  const words = wantsLyrics ? captionWords(project) : []
+  for (let number = 1; number <= count; number++) {
+    const chosen = useSaved ? saved[number - 1] : null
+    const [hook, look] = chosen ? [chosen.hook, chosen.look] : lookFor(style, number)
+    const effectiveStyle: Style = chosen
+      ? {
+          ...style,
+          text_color: chosen.color ?? style.text_color,
+          invert: chosen.invert ?? style.invert ?? false,
+          bars: chosen.bars ?? style.bars,
+          bar_mode: chosen.bar_mode ?? style.bar_mode ?? 'cinematic',
+          video_filter: chosen.filter ?? style.video_filter ?? 'none',
+          dots_size: chosen.dots_size ?? style.dots_size ?? DEFAULT_DOTS_SIZE,
+          dots_color: chosen.dots_color ?? style.dots_color ?? DEFAULT_DOTS_COLOR,
+          monitor_scheme: chosen.monitor_scheme ?? style.monitor_scheme ?? DEFAULT_MONITOR_SCHEME,
+          phosphor_scheme: chosen.phosphor_scheme ?? style.phosphor_scheme ?? 'green',
+          phosphor_mode: chosen.phosphor_mode ?? style.phosphor_mode ?? 'dot',
+          phosphor_density: chosen.phosphor_density ?? style.phosphor_density ?? 'med',
+          filter_intensity: chosen.filter_intensity ?? style.filter_intensity ?? 1,
+          show: chosen.show ?? style.show,
+        }
+      : style
+    const effectiveShow = effectiveStyle.show
     tasks.set(number, {
-      draft, plan, words, look, style,
+      draft, plan, words: effectiveShow === 'both' || effectiveShow === 'lyrics' ? words : [], look, style: effectiveStyle,
       trim: [trim_start, trim_end],
-      hook: style.show === 'both' || style.show === 'hook' ? hook : '',
+      hook: effectiveShow === 'both' || effectiveShow === 'hook' ? hook : '',
       downbeats: project.downbeats,
-      shots: pickSlices(footage.map((c) => c.duration), lengths).map((s) => ({ clip: footage[s.clip].id, start: round(s.start) })),
+      shots: chosen
+        ? chosen.shots
+        : pickSlices(footage.map((c) => c.duration), lengths).map((s) => ({ clip: footage[s.clip].id, start: round(s.start) })),
     })
   }
   const note = words.length || !wantsLyrics ? null : 'Made without captions, because this section has no lyrics yet.'
@@ -433,6 +475,9 @@ export async function handle(method: string, path: string, body: any): Promise<u
           return (await store.updateProject(id, { style: body })).style
         case 'clips':
           await store.updateProject(id, { excluded_clips: body.excluded })
+          return body
+        case 'variations':
+          await store.updateProject(id, { variations: body.variations, active_variation: body.active })
           return body
       }
       break

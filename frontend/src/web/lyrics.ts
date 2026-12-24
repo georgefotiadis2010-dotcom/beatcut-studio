@@ -2,35 +2,107 @@
 import type { Lyrics, WhisperModel, Word } from '../api'
 import { percentile } from './analysis'
 
+export type BrowserWhisperModel = WhisperModel | 'tiny'
+export type LyricsPhase = 'decode' | 'download' | 'init' | 'detect' | 'transcribe' | 'done'
+export type LyricsProgress = {
+  phase: LyricsPhase
+  progress: number
+  step: string
+  device?: 'webgpu' | 'wasm'
+}
+
 const MIN_WORD_SEC = 0.05
 const PAUSE_SEC = 0.2
 const RATE = 16000
 const round = (n: number) => Math.round(n * 1000) / 1000
 
-/** Sort words, keep them inside the clip and stop them overlapping. */
+const HALLUCINATION_TOKEN =
+  /^(?:\[[^\]]*\]|\([^)]*\)|♪+|♫+|music|applause|laughter|instrumental|silence|amara\.org|subtitles?)$/i
+const CONTRACTION_OR_PUNCT = /^(?:['’](?:t|s|re|ve|ll|d|m|em|til)|n['’]t|[,.;:!?…]+|[)\]}]+)$/i
+
+function emitProgress(detail: LyricsProgress, onStep?: (step: string) => void) {
+  onStep?.(detail.step)
+  window.dispatchEvent(new CustomEvent('beatcut:lyrics', { detail: detail.step }))
+  window.dispatchEvent(new CustomEvent<LyricsProgress>('beatcut:lyrics-progress', { detail }))
+}
+
+/** Merge split punctuation/contractions onto the previous token and drop Whisper artifacts. */
+function normalizeTokens(words: Word[]): Word[] {
+  const out: Word[] = []
+  let repeatCount = 0
+  let lastNorm = ''
+  for (const item of words) {
+    if (!item || typeof item.word !== 'string' || !Number.isFinite(item.start)) continue
+    const text = item.word.replace(/[\u200B-\u200D\uFEFF♪♫]+/g, '').trim()
+    if (!text || HALLUCINATION_TOKEN.test(text)) continue
+    const start = Math.max(0, item.start)
+    const end = Number.isFinite(item.end) && item.end > start ? item.end : start + 0.3
+
+    const prev = out.at(-1)
+    if (prev && CONTRACTION_OR_PUNCT.test(text) && start - prev.end < 0.35) {
+      prev.word = `${prev.word}${text}`
+      prev.end = Math.max(prev.end, end)
+      continue
+    }
+
+    const norm = text.toLowerCase().replace(/[^a-z0-9']+/g, '')
+    if (norm && norm === lastNorm) {
+      repeatCount++
+      if (repeatCount >= 4 && prev && start - prev.start < 0.4) continue
+    } else {
+      repeatCount = 0
+      lastNorm = norm
+    }
+    out.push({ word: text, start, end })
+  }
+  return out
+}
+
+/** Sort words, merge split contractions/punctuation, keep them inside the clip and stop them overlapping. */
 export function cleanWords(words: Word[], length: number): Word[] {
+  if (!Number.isFinite(length) || length <= 0) return []
+  const sorted = words
+    .filter((w) => w && typeof w.word === 'string' && Number.isFinite(w.start))
+    .toSorted((a, b) => a.start - b.start)
+  const merged = normalizeTokens(sorted)
   const cleaned: Word[] = []
-  for (const item of words.toSorted((a, b) => a.start - b.start)) {
-    const word = item.word.trim(), last = cleaned.at(-1)
+  for (const item of merged) {
+    const word = item.word.trim()
+    const last = cleaned.at(-1)
     const start = Math.max(0, item.start, last ? last.start + MIN_WORD_SEC : 0)
     const end = Math.min(Math.max(item.end, start + MIN_WORD_SEC), length)
-    if (!word || end - start < MIN_WORD_SEC / 2) continue
-    if (last) last.end = Math.min(last.end, round(start))
-    cleaned.push({ word, start: round(start), end: round(end) })
+    if (!word || start >= length || end - start < MIN_WORD_SEC / 2) continue
+    if (last) {
+      const clampedPrevEnd = Math.max(last.start, Math.min(last.end, round(start)))
+      if (clampedPrevEnd <= last.start) continue
+      last.end = clampedPrevEnd
+    }
+    const rs = round(start)
+    const re = round(end)
+    if (re <= rs) continue
+    cleaned.push({ word, start: rs, end: re })
   }
   return cleaned
 }
 
 /** Whisper stretches a word after a pause back into the silence; its end time is reliable. */
 function tightenAfterPauses(words: Word[]): Word[] {
+  if (!words.length) return words
   const gaps = words.map((w, i) => w.start - (i ? words[i - 1].end : 0))
   // Letters plus one, so short words like "I" get a realistic length.
-  const pace = words.filter((_, i) => gaps[i] <= PAUSE_SEC).map((w) => (w.end - w.start) / (w.word.length + 1))
+  const pace = words
+    .filter((_, i) => gaps[i] <= PAUSE_SEC)
+    .map((w) => (w.end - w.start) / (w.word.length + 1))
+    .filter((p) => Number.isFinite(p) && p > 0)
   if (!pace.length) return words
   const limit = 1.5 * percentile(pace, 50)
-  return words.map((w, i) =>
-    gaps[i] > PAUSE_SEC ? { ...w, start: round(Math.max(w.start, w.end - limit * (w.word.length + 1))) } : w,
-  )
+  if (!Number.isFinite(limit) || limit <= 0) return words
+  return words.map((w, i) => {
+    if (gaps[i] <= PAUSE_SEC) return w
+    const maxStart = Math.max(w.start, w.end - MIN_WORD_SEC)
+    const tightened = Math.min(maxStart, Math.max(w.start, w.end - limit * (w.word.length + 1)))
+    return { ...w, start: round(tightened) }
+  })
 }
 
 /** Put a section's new words into lyrics that cover more of the song. */
@@ -44,34 +116,130 @@ export function replaceSection(old: Lyrics, words: Word[], start: number, end: n
   return { ...old, words: cleanWords([...kept, ...moved], old.trim_end - base) }
 }
 
-let worker: Worker | null = null
+type PendingJob = {
+  resolve: (words: Word[]) => void
+  reject: (err: Error) => void
+  onStep: (step: string) => void
+}
 
-export async function transcribe(song: Blob, start: number, end: number, model: WhisperModel, onStep: (step: string) => void): Promise<Word[]> {
-  const whole = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await song.arrayBuffer())
-  const audio = mixDown(whole).slice(Math.round(start * RATE), Math.round(end * RATE))
-  worker ??= new Worker(new URL('./lyrics.worker.ts', import.meta.url), { type: 'module' })
-  const running = worker
+let worker: Worker | null = null
+let nextRequestId = 1
+let activeRequestId: number | null = null
+const pending = new Map<number, PendingJob>()
+
+function ensureWorker(): Worker {
+  if (worker) return worker
+  const instance = new Worker(new URL('./lyrics.worker.ts', import.meta.url), { type: 'module' })
+  instance.onmessage = ({ data }) => {
+    const id = typeof data?.id === 'number' ? data.id : activeRequestId
+    const job = id !== null && id !== undefined ? pending.get(id) : undefined
+    if (data?.step) {
+      const progress: LyricsProgress = {
+        phase: data.phase ?? 'transcribe',
+        progress: Number.isFinite(data.progress) ? data.progress : 0,
+        step: String(data.step),
+        device: data.device,
+      }
+      if (job) emitProgress(progress, job.onStep)
+      else emitProgress(progress)
+      return
+    }
+    if (!job || id === null || id === undefined) return
+    pending.delete(id)
+    if (activeRequestId === id) activeRequestId = null
+    if (data?.cancelled) {
+      job.reject(new Error('Transcription cancelled.'))
+    } else if (data?.error) {
+      job.reject(new Error(String(data.error)))
+    } else {
+      job.resolve(Array.isArray(data?.words) ? data.words : [])
+    }
+  }
+  const failAll = () => {
+    worker = null
+    activeRequestId = null
+    const err = new Error('Listening for lyrics stopped working. Reload the page and try again.')
+    for (const job of pending.values()) job.reject(err)
+    pending.clear()
+  }
+  instance.onerror = failAll
+  instance.onmessageerror = failAll
+  worker = instance
+  return instance
+}
+
+/** Cancel the currently running browser transcription job, if any. */
+export function cancelTranscription(): void {
+  if (!worker || activeRequestId === null) return
+  const id = activeRequestId
+  activeRequestId = null
+  worker.postMessage({ type: 'cancel', id })
+  const job = pending.get(id)
+  if (job) {
+    pending.delete(id)
+    job.reject(new Error('Transcription cancelled.'))
+  }
+}
+
+/** Release the cached Whisper model and terminate the background worker. */
+export function disposeTranscriptionWorker(): void {
+  cancelTranscription()
+  if (!worker) return
+  const old = worker
+  worker = null
+  try {
+    old.postMessage({ type: 'dispose' })
+  } catch {
+    // Worker may already be closed.
+  }
+  old.terminate()
+}
+
+export async function transcribe(
+  song: Blob,
+  start: number,
+  end: number,
+  model: BrowserWhisperModel,
+  onStep: (step: string) => void,
+): Promise<Word[]> {
+  if (activeRequestId !== null) cancelTranscription()
+  emitProgress({ phase: 'decode', progress: 0, step: 'Decoding audio…' }, onStep)
+
+  let whole: AudioBuffer
+  try {
+    whole = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await song.arrayBuffer())
+  } catch {
+    throw new Error("This audio couldn't be decoded in the browser. Try another .mp3, .wav, or .m4a file.")
+  }
+
+  const safeStart = Math.max(0, Math.min(start, whole.duration))
+  const safeEnd = Math.max(safeStart, Math.min(end, whole.duration))
+  const length = safeEnd - safeStart
+  if (length < 0.1) throw new Error('The selected section is too short to transcribe.')
+
+  const audio = mixDown(whole).slice(Math.round(safeStart * RATE), Math.round(safeEnd * RATE))
+  if (!audio.length) throw new Error('No audio samples found in the selected section.')
+
+  const running = ensureWorker()
+  const id = nextRequestId++
+  activeRequestId = id
+
   const words = await new Promise<Word[]>((resolve, reject) => {
-    running.onmessage = ({ data }) => {
-      if (data.step) onStep(data.step)
-      else if (data.error) reject(new Error(data.error))
-      else resolve(data.words)
-    }
-    running.onerror = () => {
-      worker = null
-      reject(new Error('Listening for lyrics stopped working. Reload the page and try again.'))
-    }
-    running.postMessage({ audio, model }, [audio.buffer])
+    pending.set(id, { resolve, reject, onStep })
+    running.postMessage({ id, type: 'transcribe', audio, model }, [audio.buffer])
   })
-  return tightenAfterPauses(cleanWords(words, end - start))
+  return tightenAfterPauses(cleanWords(words, length))
 }
 
 /** All channels averaged into one. */
 export function mixDown(buffer: AudioBuffer): Float32Array<ArrayBuffer> {
   const mono = new Float32Array(buffer.length)
-  for (let c = 0; c < buffer.numberOfChannels; c++) {
+  const channels = buffer.numberOfChannels
+  if (!channels) return mono
+  const inv = 1 / channels
+  for (let c = 0; c < channels; c++) {
     const channel = buffer.getChannelData(c)
-    for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / buffer.numberOfChannels
+    for (let i = 0; i < mono.length; i++) mono[i] += channel[i] * inv
   }
   return mono
 }

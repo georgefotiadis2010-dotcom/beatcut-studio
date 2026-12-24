@@ -123,11 +123,11 @@ def look_for(style: dict, number: int) -> tuple[str, str]:
 def start(project: dict, draft: bool = False) -> dict:
     """Make a new batch, replacing the project's earlier videos."""
     if project["trim_start"] is None or project["trim_end"] is None:
-        raise RenderRefused("Choose a section of the song in the Audio tab first.")
+        raise RenderRefused("Choose a section of the song first.")
     excluded = set(project.get("excluded_clips", []))
     footage = [c for c in clips.list_clips() if c["id"] not in excluded]
     if not footage:
-        raise RenderRefused("Add or select at least one clip in the Footage tab first.")
+        raise RenderRefused("Add or select at least one clip first.")
 
     style = project["style"]
     trim = (project["trim_start"], project["trim_end"])
@@ -138,9 +138,21 @@ def start(project: dict, draft: bool = False) -> dict:
     )
     lengths = [n / engine.FPS for n in engine.to_frames(plan)]
     tasks = {}
-    for number in range(1, style["variant_count"] + 1):
-        hook, look = look_for(style, number)
-        slices = engine.pick_slices([c["duration"] for c in footage], lengths, random.Random())
+    saved = project.get("variations") or []
+    known = {c["id"] for c in footage}
+    use_saved = bool(saved) and all(
+        len(item.get("shots", [])) == len(plan) and all(shot["clip"] in known for shot in item["shots"])
+        for item in saved
+    )
+    count = len(saved) if use_saved else style["variant_count"]
+    for number in range(1, count + 1):
+        if use_saved:
+            item = saved[number - 1]
+            hook, look, shots = item["hook"], item["look"], item["shots"]
+        else:
+            hook, look = look_for(style, number)
+            slices = engine.pick_slices([c["duration"] for c in footage], lengths, random.Random())
+            shots = [{"clip": footage[i]["id"], "start": round(at, 3)} for i, at in slices]
         tasks[number] = {
             "draft": draft,
             "trim": trim,
@@ -150,7 +162,7 @@ def start(project: dict, draft: bool = False) -> dict:
             "look": look,
             "style": style,
             "downbeats": project["downbeats"],
-            "shots": [{"clip": footage[i]["id"], "start": round(at, 3)} for i, at in slices],
+            "shots": shots,
         }
     note = None if words or not wants_lyrics else "Made without captions, because this section has no lyrics yet."
     return _launch(project, tasks, note, replace_all=True)

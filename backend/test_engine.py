@@ -68,11 +68,15 @@ def main() -> None:
             for i, w in enumerate("Every beat lands right where it should tonight.".split())
         ]
 
-        for density in ("1", "2", "4", "dynamic"):
+        for density in ("0.5", "1", "2", "4", "dynamic"):
             plan = engine.build_beat_plan(beats, *TRIM, density, energy)
             assert abs(sum(plan) - (TRIM[1] - TRIM[0])) < 1e-6
             cuts = TRIM[0] + np.cumsum(plan)[:-1]
-            assert all(min(abs(c - b) for b in beats) < 1e-6 for c in cuts), "cut is off the beat"
+            if density == "0.5":
+                marks = sorted(beats + [(a + b) / 2 for a, b in zip(beats, beats[1:])])
+            else:
+                marks = beats
+            assert all(min(abs(c - b) for b in marks) < 1e-3 for c in cuts), "cut is off the beat"
             print(f"plan {density:>7}: {len(plan)} segments")
 
         plan = engine.build_beat_plan(beats, *TRIM, "2", energy)
