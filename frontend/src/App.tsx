@@ -7,6 +7,9 @@ import {
   ChevronRight,
   Film,
   HelpCircle,
+  Layers,
+  Repeat2,
+  Star,
   Mic,
   Music,
   Palette,
@@ -28,11 +31,13 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   audioUrl,
+  cancelRender,
   coverUrl,
   deleteProject,
   exportPreviews,
   getHealth,
   getProject,
+  getRender,
   IN_BROWSER,
   listClips,
   listProjects,
@@ -64,7 +69,7 @@ import MediaPanel from './components/MediaPanel'
 import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
 import VideoStage from './components/VideoStage'
-import { buildBeatPlan, FPS, lookFor, shotsFor, toFrames } from './plan'
+import { autoDirect, buildBeatPlan, FPS, iterateFromWinner, lookFor, shotsFor, toFrames } from './plan'
 import { formatTime, windowAt, type Trim } from './trim'
 import { useLoopPlayer } from './useLoopPlayer'
 import { useRender } from './useRender'
@@ -188,6 +193,13 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false)
   const [muted, setMuted] = useState(false)
   const [exportsOpen, setExportsOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [batchIds, setBatchIds] = useState<string[]>([])
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchProgress, setBatchProgress] = useState<{ index: number; total: number; name: string; share: number } | null>(null)
+  const [batchNote, setBatchNote] = useState<string | null>(null)
+  const batchCancel = useRef(false)
+  const batchCurrent = useRef<string | null>(null)
   const [clock, setClock] = useState(0)
   const [setup, setSetup] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
@@ -398,6 +410,74 @@ export default function App() {
     setShot(clamped)
     const at = lengths.slice(0, clamped).reduce((sum, n) => sum + n, 0)
     player.seek(trim.start + at)
+  }
+
+  function toggleStar(index: number) {
+    setVariations((list) => list.map((item, i) => (i === index ? { ...item, starred: !item.starred } : item)))
+  }
+
+  /** Keep the winner's look/filter/hook and roll fresh footage cuts for it. */
+  function iterateWinner() {
+    if (!current || !footage.length || !lengths.length) return
+    const room = Math.max(0, 50 - variations.length)
+    if (!room) return
+    const fresh = iterateFromWinner(current, footage, lengths, Math.min(5, room))
+    if (!fresh.length) return
+    pushUndo(variations)
+    setVariations((list) => [...list, ...fresh])
+    setActive(variations.length)
+    triggerBezelGlow()
+  }
+
+  function setShotFraming(panX: number) {
+    patchActive((item) => ({
+      ...item,
+      shots: item.shots.map((s, i) => (i === safeShot ? { ...s, pan_x: panX } : s)),
+    }))
+  }
+
+  function applyAutoDirect() {
+    if (!project || !style) return
+    void changeStyle(project.id, autoDirect(project, style))
+  }
+
+  async function runBatch(draft: boolean) {
+    const ids = projects.filter((p) => batchIds.includes(p.id))
+    if (!ids.length || batchRunning) return
+    setBatchRunning(true)
+    setBatchNote(null)
+    batchCancel.current = false
+    let done = 0
+    const failed: string[] = []
+    try {
+      while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
+      if (project && variations.length) await saveVariations(project.id, variations, active)
+      for (let index = 0; index < ids.length; index++) {
+        if (batchCancel.current) break
+        const item = ids[index]
+        batchCurrent.current = item.id
+        setBatchProgress({ index, total: ids.length, name: item.name, share: 0 })
+        try {
+          let st = await startRender(item.id, draft)
+          while (st.state === 'running') {
+            if (batchCancel.current) break
+            setBatchProgress({ index, total: ids.length, name: item.name, share: (st.current - 1 + st.progress) / Math.max(1, st.total) })
+            await new Promise((resolve) => setTimeout(resolve, 400))
+            st = await getRender(item.id)
+          }
+          if (st.state === 'done') done++
+          else if (st.state === 'error') failed.push(`${item.name}: ${st.error ?? 'failed'}`)
+        } catch (e) {
+          failed.push(`${item.name}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+    } finally {
+      setBatchRunning(false)
+      setBatchProgress(null)
+      setBatchNote(
+        `${done} of ${ids.length} rendered${batchCancel.current ? ' (stopped)' : ''}${failed.length ? ` · ${failed.join(' · ')}` : ''}.`,
+      )
+    }
   }
 
   function doShuffle() {
@@ -702,6 +782,7 @@ export default function App() {
         variation={current}
         onStyle={(next) => changeStyle(project.id, next)}
         onPatch={(changes) => patchActive((item) => ({ ...item, ...changes }))}
+        onAutoDirect={applyAutoDirect}
       />
 
       {/* Secondary studio links */}
@@ -790,8 +871,17 @@ export default function App() {
           {variations.length}
           <span className="text-white/30">/50</span>
         </span>
+        <button
+          type="button"
+          onClick={iterateWinner}
+          disabled={!footage.length || variations.length >= 50}
+          title="Keep this version's look and roll 5 fresh cuts"
+          className="ml-1 inline-flex items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.04] px-2 py-[3px] text-[8.5px] font-semibold tracking-[0.12em] text-white/70 uppercase transition hover:border-white/35 hover:text-white disabled:opacity-35"
+        >
+          <Repeat2 size={10} aria-hidden /> Iterate ×5
+        </button>
       </span>
-      <div className={`flex flex-row items-center gap-2 overflow-x-auto pb-1 ${compact ? 'max-w-full' : 'max-w-[290px]'}`}>
+      <div className={`flex flex-row items-center gap-2 overflow-x-auto pb-1 ${compact ? 'max-w-full' : 'max-w-[190px] lg:max-w-[230px] xl:max-w-[265px] 2xl:max-w-[290px]'}`}>
         {variations.map((v, i) => {
           const isActive = i === active
           const thumb = v.shots[0]?.clip
@@ -811,7 +901,7 @@ export default function App() {
                   triggerBezelGlow()
                 }
               }}
-              className={`relative block shrink-0 transition-all duration-200 active:scale-95 ${
+              className={`group relative block shrink-0 transition-all duration-200 active:scale-95 ${
                 compact ? 'h-[78px] w-[46px]' : 'h-[91.5px] w-[53.5px]'
               } rounded-[10px] ${
                 isActive
@@ -838,6 +928,60 @@ export default function App() {
                 )}
                 <span className="absolute inset-x-0 bottom-1 text-center text-[9.5px] font-bold tabular-nums text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
                   {String(i + 1).padStart(2, '0')}
+                </span>
+                {variations.length > 1 && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Delete variation ${i + 1}`}
+                    title={`Delete variation ${i + 1}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setVariations((list) => {
+                        if (list.length <= 1) return list
+                        const next = list.filter((_, idx) => idx !== i)
+                        setActive((curr) => Math.max(0, Math.min(curr > i ? curr - 1 : curr, next.length - 1)))
+                        return next
+                      })
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setVariations((list) => {
+                          if (list.length <= 1) return list
+                          const next = list.filter((_, idx) => idx !== i)
+                          setActive((curr) => Math.max(0, Math.min(curr > i ? curr - 1 : curr, next.length - 1)))
+                          return next
+                        })
+                      }
+                    }}
+                    className="absolute top-1 left-1 flex size-[16px] items-center justify-center rounded-full bg-black/65 text-white/75 opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-red-500/80 hover:text-white focus-visible:opacity-100"
+                  >
+                    <X size={10} aria-hidden />
+                  </span>
+                )}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={v.starred ? `Unstar variation ${i + 1}` : `Star variation ${i + 1}`}
+                  aria-pressed={Boolean(v.starred)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleStar(i)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      toggleStar(i)
+                    }
+                  }}
+                  className={`absolute top-1 right-1 flex size-[16px] items-center justify-center rounded-full bg-black/55 backdrop-blur-xs transition ${
+                    v.starred ? 'text-[#ffd15f]' : 'text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Star size={10} fill={v.starred ? 'currentColor' : 'none'} aria-hidden />
                 </span>
               </span>
             </button>
@@ -892,7 +1036,7 @@ export default function App() {
       </svg>
 
       {/* Viryl 56px Top Bar */}
-      <header className="relative z-20 flex h-[56px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.09] bg-[#0a0a0c] px-4 md:px-5">
+      <header className="relative z-20 flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.09] bg-[#0a0a0c] px-3 md:gap-3 md:px-4 lg:px-5">
         {/* Left: pure-white horizontal wireframe globe mark + bold lowercase wordmark */}
         <button
           type="button"
@@ -900,7 +1044,7 @@ export default function App() {
             setSheet(null)
             setExportsOpen(false)
           }}
-          className="flex shrink-0 items-center gap-2.5 text-white transition hover:opacity-85"
+          className="flex shrink-0 items-center gap-2 text-white transition hover:opacity-85 lg:gap-2.5"
         >
           <BrandMark />
           <span className="text-[19px] leading-none font-bold tracking-[-0.03em] text-white lowercase">
@@ -911,14 +1055,14 @@ export default function App() {
         {/* Center: Floating capsule nav */}
         <nav
           aria-label="Workspace"
-          className="hidden items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0b0b0d] p-1 md:flex"
+          className="hidden min-w-0 shrink items-center gap-0.5 rounded-full border border-white/[0.09] bg-[#0b0b0d] p-1 md:flex"
         >
           {(
             [
               { id: 'Studio', label: 'Studio', onClick: () => { setSheet(null); setExportsOpen(false) } },
               { id: 'Lyrics', label: 'Lyrics', onClick: () => { setExportsOpen(false); setSheet('Words') } },
               { id: 'Presets', label: 'Presets', onClick: () => { setExportsOpen(false); setSheet('More') } },
-              { id: 'Exports', label: 'Exports', onClick: () => setExportsOpen(true) },
+              { id: 'Exports', label: 'Exports', onClick: () => { setExportsOpen(true) } },
             ] as const
           ).map((item) => {
             const isActive = activeNav === item.id
@@ -927,7 +1071,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={item.onClick}
-                className={`rounded-full px-4 py-1.5 text-[12.5px] font-medium transition ${
+                className={`whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-medium transition lg:px-4 lg:text-[12.5px] ${
                   isActive
                     ? 'border border-white/[0.12] bg-[#232323] text-white'
                     : 'border border-transparent text-[#88888e] hover:text-white/80'
@@ -940,12 +1084,13 @@ export default function App() {
         </nav>
 
         {/* Right: + NEW PROJECT dot-textured pill, ? help circle, Tasks status pill */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
           <button
             type="button"
             disabled={uploading}
+            aria-label="New project"
             onClick={() => songInputRef.current?.click()}
-            className="relative inline-flex h-[34px] items-center gap-1.5 overflow-hidden rounded-full border border-white/[0.22] bg-[#0c0c0e] px-3 text-[10.5px] font-semibold tracking-[0.12em] text-white uppercase transition hover:border-white/40 hover:bg-white/[0.05] disabled:opacity-50 sm:px-3.5"
+            className="relative inline-flex h-[34px] shrink-0 items-center gap-1.5 overflow-hidden rounded-full border border-white/[0.22] bg-[#0c0c0e] px-2.5 text-[10.5px] font-semibold tracking-[0.12em] whitespace-nowrap text-white uppercase transition hover:border-white/40 hover:bg-white/[0.05] disabled:opacity-50 lg:px-3.5"
           >
             <span
               aria-hidden
@@ -958,7 +1103,7 @@ export default function App() {
               }}
             />
             <Plus size={12} className="relative z-[1]" aria-hidden />
-            <span className="relative z-[1] hidden sm:inline">{uploading ? 'Analyzing…' : 'New project'}</span>
+            <span className="relative z-[1] hidden lg:inline">{uploading ? 'Analyzing…' : 'New project'}</span>
           </button>
 
           <div ref={helpRef} className="relative hidden sm:block">
@@ -996,12 +1141,27 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setExportsOpen(true)}
+            onClick={() => {
+              setBatchIds(projects.map((p) => p.id))
+              setBatchNote(null)
+              setBatchOpen(true)
+            }}
+            disabled={projects.length < 1}
+            className="hidden h-[34px] items-center gap-1.5 rounded-full border border-white/[0.10] bg-[#141416] px-3 text-[10.5px] font-semibold tracking-[0.12em] text-white/80 uppercase transition hover:border-white/25 hover:text-white disabled:opacity-40 lg:inline-flex"
+          >
+            <Layers size={12} aria-hidden /> Batch
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setExportsOpen(true)
+            }}
             className="inline-flex h-[34px] items-center gap-2 rounded-full border border-white/[0.10] bg-[#141416] px-3.5 text-[12px] font-medium text-white/90 transition hover:border-white/25"
           >
             <span>Tasks</span>
             <span className="text-[11px] text-white/45 tabular-nums">
-              {render.running ? 'rendering…' : doneCount > 0 ? `${doneCount} done` : `${renderCount} ready`}
+              {project ? (render.running ? 'rendering…' : doneCount > 0 ? `${doneCount} done` : `${renderCount} ready`) : 'idle'}
             </span>
             <ChevronDown size={12} className="text-white/45" aria-hidden />
           </button>
@@ -1040,11 +1200,11 @@ export default function App() {
               <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-3 py-4 md:px-5">
                 <div aria-hidden className="pointer-events-none absolute inset-0 viryl-dot-ground viryl-dots-fade-top opacity-[0.14]" />
 
-                {/* Desktop Horizontal Variations Row (lower-left, exact Viryl layout) */}
+                {/* Desktop Horizontal Variations Row (lower-left side, keeping full vertical space for preview) */}
                 <div className="hidden md:block absolute bottom-4 left-4 z-[2]">{variationCards(false)}</div>
 
                 {/* Viryl Titanium Phone Bezel + Filter-Switch 45° Halftone Glow Pulse */}
-                <div className="relative z-[1] flex h-full max-h-[min(560px,70dvh)] shrink-0 items-center justify-center">
+                <div className="relative z-[1] flex h-full max-h-[min(600px,74dvh)] shrink-0 items-center justify-center">
                   <div className="relative h-full aspect-[9/17.3]">
                     {/* Outward 45° diagonal halftone-dot halo pulse on filter/variation switch */}
                     <div
@@ -1133,144 +1293,177 @@ export default function App() {
 
               {/* Viryl Bottom Docked Transport + Bordered Timeline */}
               <div className="shrink-0 select-none border-t border-white/[0.10] bg-[#0c0c0c] px-3 pt-2 pb-2.5 md:px-4">
-                <div className="mb-2 flex h-9 items-center gap-2 overflow-x-auto">
+                <div className="mb-2 flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                   {/* Left transport controls */}
-                  <button
-                    type="button"
-                    aria-label={player.playing ? 'Pause' : 'Play'}
-                    onClick={player.toggle}
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-[#18181b] text-white transition hover:bg-white/[0.14] active:scale-95"
-                  >
-                    {player.playing ? <Pause size={13} /> : <Play size={13} className="translate-x-px" />}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Back to the start"
-                    onClick={() => {
-                      player.seek(trim.start)
-                      setShot(0)
-                    }}
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 transition hover:bg-white/[0.08] hover:text-white active:scale-95"
-                  >
-                    <RotateCcw size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={muted ? 'Unmute' : 'Mute'}
-                    onClick={() => setMuted((on) => !on)}
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 transition hover:bg-white/[0.08] hover:text-white active:scale-95"
-                  >
-                    {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                  </button>
-
-                  <span className="hidden h-4 w-px bg-white/[0.10] sm:inline-block" aria-hidden />
-
-                  <div className="hidden items-center gap-2 sm:flex">
-                    <ZoomIn size={14} className="text-white/40" aria-hidden />
-                    <input
-                      type="range"
-                      aria-label="Timeline zoom"
-                      min={1}
-                      max={3}
-                      step={0.1}
-                      value={timelineZoom}
-                      onChange={(e) => setTimelineZoom(Number(e.target.value))}
-                      className="viryl-range w-20 cursor-pointer"
-                    />
-                  </div>
-
-                  <span className="ml-1 hidden text-[10.5px] font-medium tabular-nums text-white/45 lg:inline">
-                    {formatTime(Math.max(0, clock - trim.start))}
-                    <span className="text-white/25"> / {formatTime(totalDuration)}</span>
-                  </span>
-
-                  <span className="flex-1" />
-
-                  {/* Right Viryl transport action pills */}
-                  <button
-                    type="button"
-                    disabled={undoStack.length === 0}
-                    onClick={handleUndo}
-                    className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[#141416] px-2.5 text-[10px] font-semibold tracking-[0.1em] text-white/70 uppercase transition hover:border-white/25 hover:text-white disabled:opacity-35"
-                  >
-                    <Undo2 size={12} aria-hidden />
-                    <span className="hidden sm:inline">Undo</span>
-                  </button>
-
-                  <div className="inline-flex h-[30px] shrink-0 items-center overflow-hidden rounded-lg border border-white/[0.12] bg-[#141416]">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={doShuffle}
-                      className="inline-flex h-full items-center gap-1.5 px-2.5 text-[10px] font-semibold tracking-[0.1em] text-white/85 uppercase transition hover:bg-white/[0.07] active:scale-95"
+                      aria-label={player.playing ? 'Pause' : 'Play'}
+                      onClick={player.toggle}
+                      className="flex size-8 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-[#18181b] text-white transition hover:bg-white/[0.14] active:scale-95"
                     >
-                      <Shuffle size={12} aria-hidden />
-                      Shuffle
+                      {player.playing ? <Pause size={13} /> : <Play size={13} className="translate-x-px" />}
                     </button>
                     <button
                       type="button"
-                      aria-label="Effects & presets"
-                      onClick={() => setSheet('More')}
-                      className="flex h-full w-7 items-center justify-center border-l border-white/[0.09] text-white/50 transition hover:bg-white/[0.07] hover:text-white"
+                      aria-label="Back to the start"
+                      onClick={() => {
+                        player.seek(trim.start)
+                        setShot(0)
+                      }}
+                      className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 transition hover:bg-white/[0.08] hover:text-white active:scale-95"
                     >
-                      <SlidersHorizontal size={12} aria-hidden />
+                      <RotateCcw size={13} />
                     </button>
-                  </div>
+                    <button
+                      type="button"
+                      aria-label={muted ? 'Unmute' : 'Mute'}
+                      onClick={() => setMuted((on) => !on)}
+                      className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 transition hover:bg-white/[0.08] hover:text-white active:scale-95"
+                    >
+                      {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    </button>
 
-                  {/* Emerald Beat Synced pill with Prev / Next shot steppers */}
-                  <div className="inline-flex h-[30px] shrink-0 items-center overflow-hidden rounded-lg border border-[#00c884]/35 bg-[#00c884]/[0.10] text-[#00c884]">
-                    <span className="inline-flex items-center gap-1 px-2.5 text-[10.5px] font-semibold tracking-[0.02em]">
-                      <Check size={12} aria-hidden />
-                      <span className="hidden sm:inline">Beat Synced</span>
-                      <span className="sm:hidden">Synced</span>
+                    <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-white/[0.10] sm:inline-block" aria-hidden />
+
+                    <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+                      <ZoomIn size={14} className="shrink-0 text-white/40" aria-hidden />
+                      <input
+                        type="range"
+                        aria-label="Timeline zoom"
+                        min={1}
+                        max={3}
+                        step={0.1}
+                        value={timelineZoom}
+                        onChange={(e) => setTimelineZoom(Number(e.target.value))}
+                        className="viryl-range w-16 cursor-pointer xl:w-20"
+                      />
+                    </div>
+
+                    <span className="ml-1 hidden shrink-0 whitespace-nowrap text-[10.5px] font-medium tabular-nums text-white/45 sm:inline">
+                      {formatTime(Math.max(0, clock - trim.start))}
+                      <span className="text-white/25"> / {formatTime(totalDuration)}</span>
                     </span>
-                    <button
-                      type="button"
-                      aria-label="Previous shot"
-                      onClick={() => jumpToShot(safeShot - 1)}
-                      className="flex h-full w-6 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
-                    >
-                      <ChevronLeft size={12} aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Next shot"
-                      onClick={() => jumpToShot(safeShot + 1)}
-                      className="flex h-full w-6 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
-                    >
-                      <ChevronRight size={12} aria-hidden />
-                    </button>
                   </div>
 
-                  {/* 0.5× | 1× | 2× Pacing speed pill */}
-                  <div className="hidden h-[30px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
-                    {PACING_OPTIONS.map((opt) => {
-                      const activeRate = style.cut_density === opt.value
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => changeStyle(project.id, { ...style, cut_density: opt.value })}
-                          className={`h-full rounded-[6px] px-2 text-[10.5px] font-medium tabular-nums transition ${
-                            activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      )
-                    })}
-                  </div>
+                  {/* Right Viryl transport action pills (wraps cleanly on narrow viewports, zero clipping) */}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {/* Per-shot framing (pan_x) for landscape clips */}
+                    <div
+                      className="hidden h-[28px] shrink-0 items-center gap-0.5 rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] pl-2 md:flex"
+                      title={`Framing for shot ${safeShot + 1}`}
+                    >
+                      <span className="pr-1 text-[9px] font-semibold tracking-[0.12em] whitespace-nowrap text-white/40 uppercase">Frame</span>
+                      {(
+                        [
+                          ['L', 0],
+                          ['C', 0.5],
+                          ['R', 1],
+                        ] as const
+                      ).map(([label, value]) => {
+                        const on = Math.abs((current.shots[safeShot]?.pan_x ?? 0.5) - value) < 0.01
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            aria-pressed={on}
+                            aria-label={`Frame shot ${safeShot + 1} ${label === 'L' ? 'left' : label === 'C' ? 'center' : 'right'}`}
+                            onClick={() => setShotFraming(value)}
+                            className={`h-full w-6 rounded-[6px] text-[10px] font-semibold transition ${
+                              on ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
 
-                  {/* Beat zoom quick toggle */}
-                  <button
-                    type="button"
-                    title="Toggle beat zoom pulse"
-                    onClick={() => changeStyle(project.id, { ...style, beat_zoom: !style.beat_zoom })}
-                    className={`hidden h-[30px] shrink-0 items-center rounded-lg px-2 text-[10.5px] font-medium transition lg:inline-flex ${
-                      style.beat_zoom ? 'text-white/85 hover:text-white' : 'text-white/35 hover:text-white/60'
-                    }`}
-                  >
-                    {style.beat_zoom ? 'Zoom' : 'Off'}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={undoStack.length === 0}
+                      onClick={handleUndo}
+                      className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-[#141416] px-2 text-[9.5px] font-semibold tracking-[0.09em] whitespace-nowrap text-white/70 uppercase transition hover:border-white/25 hover:text-white disabled:opacity-35"
+                    >
+                      <Undo2 size={11} aria-hidden />
+                      <span className="hidden sm:inline">Undo</span>
+                    </button>
+
+                    <div className="inline-flex h-[28px] shrink-0 items-center overflow-hidden rounded-lg border border-white/[0.12] bg-[#141416]">
+                      <button
+                        type="button"
+                        onClick={doShuffle}
+                        className="inline-flex h-full items-center gap-1 px-2 text-[9.5px] font-semibold tracking-[0.09em] whitespace-nowrap text-white/85 uppercase transition hover:bg-white/[0.07] active:scale-95"
+                      >
+                        <Shuffle size={11} aria-hidden />
+                        Shuffle
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Effects & presets"
+                        onClick={() => setSheet('More')}
+                        className="flex h-full w-6 items-center justify-center border-l border-white/[0.09] text-white/50 transition hover:bg-white/[0.07] hover:text-white"
+                      >
+                        <SlidersHorizontal size={11} aria-hidden />
+                      </button>
+                    </div>
+
+                    {/* Emerald Beat Synced pill with Prev / Next shot steppers */}
+                    <div className="inline-flex h-[28px] shrink-0 items-center overflow-hidden rounded-lg border border-[#00c884]/35 bg-[#00c884]/[0.10] text-[#00c884]">
+                      <span className="inline-flex items-center gap-1 px-2 text-[10px] font-semibold tracking-[0.02em] whitespace-nowrap">
+                        <Check size={11} aria-hidden />
+                        <span className="hidden sm:inline">Beat Synced</span>
+                        <span className="sm:hidden">Synced</span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Previous shot"
+                        onClick={() => jumpToShot(safeShot - 1)}
+                        className="flex h-full w-5 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
+                      >
+                        <ChevronLeft size={11} aria-hidden />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Next shot"
+                        onClick={() => jumpToShot(safeShot + 1)}
+                        className="flex h-full w-5 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
+                      >
+                        <ChevronRight size={11} aria-hidden />
+                      </button>
+                    </div>
+
+                    {/* 0.5× | 1× | 2× Pacing speed pill */}
+                    <div className="hidden h-[28px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
+                      {PACING_OPTIONS.map((opt) => {
+                        const activeRate = style.cut_density === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => changeStyle(project.id, { ...style, cut_density: opt.value })}
+                            className={`h-full rounded-[6px] px-1.5 text-[10px] font-medium whitespace-nowrap tabular-nums transition ${
+                              activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    {/* Beat zoom quick toggle */}
+                    <button
+                      type="button"
+                      title="Toggle beat zoom pulse"
+                      onClick={() => changeStyle(project.id, { ...style, beat_zoom: !style.beat_zoom })}
+                      className={`hidden h-[28px] shrink-0 items-center rounded-lg px-2 text-[10px] font-medium whitespace-nowrap transition lg:inline-flex ${
+                        style.beat_zoom ? 'text-white/85 hover:text-white' : 'text-white/35 hover:text-white/60'
+                      }`}
+                    >
+                      {style.beat_zoom ? 'Zoom' : 'Off'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Bordered Scrubbable Timeline: Second Ruler + Beat Ticks + Flush 72.5px Shot Strip */}
@@ -1533,6 +1726,112 @@ export default function App() {
                   )}
                   <FootageTab active excluded={project && excluded} onExcluded={(ids) => project && changeExcluded(project.id, ids)} />
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-song album batch render */}
+      {batchOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => !batchRunning && setBatchOpen(false)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0d0d0d] shadow-[0_30px_80px_rgba(0,0,0,0.9)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
+              <h2 className="text-xs font-semibold tracking-[0.16em] text-white uppercase">Batch render</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={batchRunning}
+                onClick={() => setBatchOpen(false)}
+                className="flex size-7 items-center justify-center rounded-full border border-white/[0.1] text-white/50 transition hover:text-white disabled:opacity-40"
+              >
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+            <div className="max-h-[50dvh] space-y-1 overflow-y-auto p-3">
+              <p className="px-2 pb-2 text-[11px] text-white/45">
+                Render every saved version of each song, one project after another.
+              </p>
+              {projects.map((p) => {
+                const checked = batchIds.includes(p.id)
+                return (
+                  <label
+                    key={p.id}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] text-white/80 transition hover:bg-white/[0.05]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={batchRunning}
+                      onChange={() =>
+                        setBatchIds((ids) => (checked ? ids.filter((id) => id !== p.id) : [...ids, p.id]))
+                      }
+                      className="size-3.5 accent-white"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {batchProgress?.name === p.name && (
+                      <span className="text-[10px] tabular-nums text-[#00c884]">
+                        {Math.round(batchProgress.share * 100)}%
+                      </span>
+                    )}
+                  </label>
+                )
+              })}
+            </div>
+            {batchProgress && (
+              <div className="px-5 pb-2">
+                <div className="mb-1 flex justify-between text-[10px] text-white/50 tabular-nums">
+                  <span className="truncate">{batchProgress.name}</span>
+                  <span>
+                    {batchProgress.index + 1} / {batchProgress.total}
+                  </span>
+                </div>
+                <div className="h-1 overflow-hidden rounded-full bg-white/[0.10]">
+                  <div
+                    className="h-full rounded-full bg-white transition-[width] duration-300"
+                    style={{ width: `${Math.round(batchProgress.share * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {batchNote && <p className="px-5 pb-2 text-[11px] text-[#00c884]">{batchNote}</p>}
+            <div className="flex items-center justify-end gap-2 border-t border-white/[0.08] px-4 py-3">
+              {batchRunning ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    batchCancel.current = true
+                    if (batchCurrent.current) void cancelRender(batchCurrent.current).catch(() => {})
+                  }}
+                  className="rounded-full border border-white/[0.14] px-3.5 py-1.5 text-[10px] font-semibold tracking-[0.1em] text-white/80 uppercase transition hover:border-white/30 hover:text-white"
+                >
+                  Stop
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={!batchIds.length}
+                    onClick={() => void runBatch(true)}
+                    className="rounded-full border border-white/[0.14] px-3.5 py-1.5 text-[10px] font-semibold tracking-[0.1em] text-white/80 uppercase transition hover:border-white/30 hover:text-white disabled:opacity-35"
+                  >
+                    Draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!batchIds.length}
+                    onClick={() => void runBatch(false)}
+                    className="rounded-full bg-white px-4 py-1.5 text-[10px] font-semibold tracking-[0.12em] text-black uppercase transition hover:bg-zinc-200 disabled:opacity-35"
+                  >
+                    Render {batchIds.length} {batchIds.length === 1 ? 'project' : 'projects'}
+                  </button>
+                </>
               )}
             </div>
           </div>

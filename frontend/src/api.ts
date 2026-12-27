@@ -37,6 +37,8 @@ export type Lyrics = {
 
 export type CaptionStyle = keyof typeof captions
 
+export type TransitionType = 'none' | 'flash' | 'zoom' | 'glitch' | 'dip'
+
 export type Style = {
   cut_density: '0.5' | '1' | '2' | '4' | 'dynamic'
   hook_text: string
@@ -44,13 +46,19 @@ export type Style = {
   more_hooks: string[]
   hook_size: number
   hook_position: 'top' | 'upper-mid' | 'center'
+  /** Seconds to show the hook before fading out (0 or undefined = full video). */
+  hook_duration?: number
   /** Versions take turns through these. */
   caption_styles: CaptionStyle[]
   show: 'both' | 'lyrics' | 'hook' | 'none'
   text_color: string
   accent: string
   invert?: boolean
+  text_shadow?: boolean
+  /** Subtle shadow strength 0..1 (default 0.35). */
+  text_shadow_amount?: number
   lyric_scale?: number
+  lyric_position?: 'top' | 'center' | 'bottom'
   safe_zone: boolean
   beat_zoom: boolean
   dark_overlay: number
@@ -70,6 +78,10 @@ export type Style = {
   ending_text: string
   ending_seconds: number
   variant_count: number
+  seamless_loop?: boolean
+  transition?: TransitionType
+  speed_ramp?: boolean
+  auto_color_match?: boolean
 }
 
 /** The parts of a style that aren't about one particular song. */
@@ -115,7 +127,8 @@ export type Variation = {
   phosphor_mode?: PhosphorMode
   phosphor_density?: PhosphorDensity
   filter_intensity?: number
-  shots: { clip: string; start: number }[]
+  starred?: boolean
+  shots: { clip: string; start: number; pan_x?: number }[]
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>

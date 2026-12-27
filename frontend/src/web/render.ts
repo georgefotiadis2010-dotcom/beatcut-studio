@@ -5,15 +5,19 @@ import {
 } from 'mediabunny'
 import { captionPainter, HEIGHT, makeEndingCard, WIDTH } from './captions'
 import {
+  applyColorMatch,
+  computeColorStats,
   createFilterProcessor,
   DEFAULT_DOTS_COLOR,
   DEFAULT_DOTS_SIZE,
   DEFAULT_GODRAYS_INTENSITY,
   DEFAULT_MONITOR_SCHEME,
   drawOverlays,
+  drawTransition,
   getBarShare,
   makeGrainCanvas,
   resolveVideoFilter,
+  type ColorStats,
 } from './filters'
 import { endingStart, FPS, toFrames } from './plan'
 import type { Recipe } from './store'
@@ -34,22 +38,56 @@ export const toJpeg = (canvas: HTMLCanvasElement) =>
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture couldn't be saved."))), 'image/jpeg', 0.85),
   )
 
-/** Just the trimmed part of the song. */
-async function cutSong(song: Blob, start: number, end: number): Promise<AudioBuffer> {
+/** Just the trimmed part of the song, with optional 0.4s seamless loop tail-to-head crossfade. */
+async function cutSong(song: Blob, start: number, end: number, seamlessLoop = false): Promise<AudioBuffer> {
   const context = new OfflineAudioContext(2, 1, 48000)
   const whole = await context.decodeAudioData(await song.arrayBuffer())
   const from = Math.round(start * 48000), length = Math.round((end - start) * 48000)
   const part = context.createBuffer(2, length, 48000)
+  const fadeLen = seamlessLoop && length >= 48000 ? Math.min(Math.round(0.4 * 48000), Math.floor(length / 4)) : 0
+  const hasPreRoll = fadeLen > 0 && from >= fadeLen
+
   for (const side of [0, 1]) {
-    part.copyToChannel(whole.getChannelData(Math.min(side, whole.numberOfChannels - 1)).subarray(from, from + length), side)
+    const ch = whole.getChannelData(Math.min(side, whole.numberOfChannels - 1))
+    const out = part.getChannelData(side)
+    out.set(ch.subarray(from, Math.min(ch.length, from + length)))
+    if (fadeLen > 0) {
+      for (let i = 0; i < fadeLen; i++) {
+        const p = i / Math.max(1, fadeLen - 1)
+        const idx = length - fadeLen + i
+        if (hasPreRoll) {
+          // Equal-power crossfade tail into audio immediately before `start` for click-free beat-locked loops
+          out[idx] = out[idx] * Math.cos(p * Math.PI * 0.5) + ch[from - fadeLen + i] * Math.sin(p * Math.PI * 0.5)
+        } else {
+          // Soft cosine fade-out + micro fade-in when trimmed right at 0:00
+          out[idx] *= Math.cos(p * Math.PI * 0.5)
+        }
+      }
+      if (!hasPreRoll) {
+        const micro = Math.min(960, length) // 20ms click guard
+        for (let i = 0; i < micro; i++) out[i] *= i / Math.max(1, micro - 1)
+      }
+    }
   }
   return part
 }
 
-/** One clip's frames at the video's own frame rate, looping if the clip is too short. */
-async function* framesOf(sink: VideoSampleSink, first: number, end: number, start: number, count: number) {
+/** One clip's frames at the video's own frame rate, looping if short and optionally ramping 0.5x -> 1x on drop cuts. */
+async function* framesOf(sink: VideoSampleSink, first: number, end: number, start: number, count: number, speedRamp = false) {
   const length = Math.max(1 / FPS, end - first)
-  const times = Array.from({ length: count }, (_, i) => first + ((start + i / FPS) % length) + 0.001)
+  let offset = 0
+  const rampFrames = Math.max(1, count * 0.45)
+  const times = Array.from({ length: count }, (_, i) => {
+    const t = first + ((start + offset) % length) + 0.001
+    if (speedRamp) {
+      const p = Math.min(1, i / rampFrames)
+      const rate = 0.5 + 0.5 * (1 - (1 - p) ** 2)
+      offset += rate / FPS
+    } else {
+      offset += 1 / FPS
+    }
+    return t
+  })
   yield* sink.samplesAtTimestamps(times)
 }
 
@@ -82,10 +120,19 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   const phosphorMode = style.phosphor_mode ?? 'dot'
   const phosphorDensity = style.phosphor_density ?? 'med'
   const filterIntensity = style.filter_intensity ?? (videoFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
+  const seamlessLoop = Boolean(style.seamless_loop)
+  const transition = style.transition ?? 'none'
+  const speedRamp = Boolean(style.speed_ramp)
+  const autoColorMatch = Boolean(style.auto_color_match)
   const processor = videoFilter !== 'none' ? createFilterProcessor() : null
-  const stagingCanvas = processor ? Object.assign(document.createElement('canvas'), { width, height }) : null
+  const stagingCanvas = processor || autoColorMatch || seamlessLoop
+    ? Object.assign(document.createElement('canvas'), { width, height })
+    : null
   const stagingCtx = stagingCanvas ? stagingCanvas.getContext('2d', { alpha: false })! : null
   if (stagingCtx) stagingCtx.imageSmoothingQuality = 'high'
+  const loopHeadCanvas = seamlessLoop ? Object.assign(document.createElement('canvas'), { width, height }) : null
+  const loopHeadCtx = loopHeadCanvas ? loopHeadCanvas.getContext('2d', { alpha: false })! : null
+  const colorCache = new Map<string, ColorStats>()
   const drawText = captionPainter({
     words: recipe.words,
     hook: recipe.hook,
@@ -128,13 +175,34 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   let sample: VideoSample | null = null
   try {
     await output.start()
-    await sound.add(await cutSong(song, ...trim))
+    await sound.add(await cutSong(song, ...trim, seamlessLoop))
     const lengths = toFrames(plan), total = lengths.reduce((a, b) => a + b, 0)
+    const loopBlendFrames = seamlessLoop ? Math.min(Math.round(0.4 * FPS), Math.floor(total / 4)) : 0
+    // Determine the drop shot (first shot hitting a downbeat after 15% of video, fallback ~35%)
+    let dropShot = -1
+    if (speedRamp && lengths.length > 1) {
+      const targetDownbeat = recipe.downbeats.find((t) => t >= trim[0] + (trim[1] - trim[0]) * 0.15 && t < trim[1])
+      if (targetDownbeat !== undefined) {
+        const dropFrame = Math.round((targetDownbeat - trim[0]) * FPS)
+        let acc = 0
+        for (let i = 0; i < lengths.length; i++) {
+          if (dropFrame >= acc && dropFrame < acc + lengths[i]) {
+            dropShot = i === 0 ? 1 : i
+            break
+          }
+          acc += lengths[i]
+        }
+      }
+      if (dropShot < 0) dropShot = Math.min(lengths.length - 1, Math.max(1, Math.floor(lengths.length * 0.35)))
+    }
     let frame = 0
+    let hasLoopHead = false
     for (const [index, count] of lengths.entries()) {
       const shot = recipe.shots[index]
+      const panX = Math.max(0, Math.min(1, (shot as { pan_x?: number }).pan_x ?? 0.5))
       const { sink, first, end } = await openClip(shot.clip)
-      for await (const next of framesOf(sink, first, end, shot.start, count)) {
+      let localFrame = 0
+      for await (const next of framesOf(sink, first, end, shot.start, count, index === dropShot)) {
         if (cancelled()) {
           next?.close()
           throw new Cancelled()
@@ -150,29 +218,59 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
             const zoom = 1 + 0.04 * pulses.reduce((sum, f) => sum + (frame >= f && frame <= f + 9 ? 1 - (frame - f) / 9 : 0), 0)
             const scale = Math.max(width / sample.displayWidth, height / sample.displayHeight) * zoom
             const w = sample.displayWidth * scale, h = sample.displayHeight * scale
-            if (processor && stagingCanvas && stagingCtx) {
+            const drawX = (width - w) * panX
+            const drawY = (height - h) / 2
+            if ((processor || autoColorMatch) && stagingCanvas && stagingCtx) {
               stagingCtx.fillStyle = '#000000'
               stagingCtx.fillRect(0, 0, width, height)
-              sample.draw(stagingCtx, (width - w) / 2, (height - h) / 2, w, h)
-              processor.process(
-                stagingCanvas,
-                ctx,
-                width,
-                height,
-                {
-                  filter: videoFilter,
-                  dotsSize,
-                  dotsColorMode,
-                  monitorScheme,
-                  phosphorScheme,
-                  phosphorMode,
-                  phosphorDensity,
-                  intensity: filterIntensity,
-                },
-                time,
-              )
+              sample.draw(stagingCtx, drawX, drawY, w, h)
+              if (autoColorMatch) {
+                let stats = colorCache.get(shot.clip)
+                if (!stats) {
+                  stats = computeColorStats(stagingCanvas)
+                  colorCache.set(shot.clip, stats)
+                }
+                applyColorMatch(stagingCtx, width, height, stats)
+              }
+              if (processor) {
+                processor.process(
+                  stagingCanvas,
+                  ctx,
+                  width,
+                  height,
+                  {
+                    filter: videoFilter,
+                    dotsSize,
+                    dotsColorMode,
+                    monitorScheme,
+                    phosphorScheme,
+                    phosphorMode,
+                    phosphorDensity,
+                    intensity: filterIntensity,
+                  },
+                  time,
+                )
+              } else {
+                ctx.drawImage(stagingCanvas, 0, 0, width, height)
+              }
             } else {
-              sample.draw(ctx, (width - w) / 2, (height - h) / 2, w, h)
+              sample.draw(ctx, drawX, drawY, w, h)
+            }
+          }
+          if (index > 0 && transition !== 'none') {
+            drawTransition(ctx, width, height, transition, localFrame / FPS, 0.14)
+          }
+          // Capture frame 0 (post-filter, pre-text) and cross-blend tail frames back for seamless looping
+          if (seamlessLoop && loopHeadCanvas && loopHeadCtx) {
+            if (!hasLoopHead && frame === 0) {
+              loopHeadCtx.drawImage(ctx.canvas, 0, 0, width, height)
+              hasLoopHead = true
+            } else if (hasLoopHead && loopBlendFrames > 0 && frame >= total - loopBlendFrames) {
+              const p = (frame - (total - loopBlendFrames)) / Math.max(1, loopBlendFrames - 1)
+              ctx.save()
+              ctx.globalAlpha = Math.max(0, Math.min(1, p ** 1.6))
+              ctx.drawImage(loopHeadCanvas, 0, 0, width, height)
+              ctx.restore()
             }
           }
           drawOverlays(ctx, width, height, {
@@ -195,6 +293,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
           small.getContext('2d')!.drawImage(canvas, 0, 0, 120, 214)
           thumb = await toJpeg(small)
         }
+        localFrame++
         frame++
         onProgress(frame / total)
       }
@@ -209,6 +308,10 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
     if (stagingCanvas) {
       stagingCanvas.width = 0
       stagingCanvas.height = 0
+    }
+    if (loopHeadCanvas) {
+      loopHeadCanvas.width = 0
+      loopHeadCanvas.height = 0
     }
     sample?.close()
     for (const opened of inputs.values()) opened.then(({ input }) => input.dispose(), () => {})

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Shuffle } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Shuffle, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type {
   ActiveVideoFilter,
@@ -9,6 +9,7 @@ import type {
   PhosphorMode,
   PhosphorScheme,
   Style,
+  TransitionType,
   Variation,
 } from '../api'
 import captions from '../captions.json'
@@ -199,14 +200,35 @@ type Props = {
   variation: Variation
   onStyle: (style: Style) => void
   onPatch: (changes: Partial<Variation>) => void
+  onAutoDirect?: () => void
 }
 
+const TRANSITIONS: readonly [TransitionType, string][] = [
+  ['none', 'Off'],
+  ['flash', 'Flash'],
+  ['zoom', 'Zoom'],
+  ['glitch', 'Glitch'],
+  ['dip', 'Dip'],
+]
+
 /** Left studio panel matching the real Viryl Studio recording controls. */
-export default function LookPanel({ style, variation, onStyle, onPatch }: Props) {
+export default function LookPanel({ style, variation, onStyle, onPatch, onAutoDirect }: Props) {
   const [spin, setSpin] = useState(0)
+  const [autoFlash, setAutoFlash] = useState(false)
+  const autoTimerRef = useRef<number | null>(null)
   const carouselRef = useRef<HTMLDivElement | null>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(true)
+
+  useEffect(() => () => {
+    if (autoTimerRef.current !== null) window.clearTimeout(autoTimerRef.current)
+  }, [])
+
+  const transition: TransitionType = style.transition ?? 'none'
+  const seamlessLoop = style.seamless_loop ?? false
+  const speedRamp = style.speed_ramp ?? false
+  const autoColorMatch = style.auto_color_match ?? false
+  const isAutoDirected = seamlessLoop && speedRamp && autoColorMatch && transition !== 'none'
 
   const mode = variation.show ?? style.show
   const bars = variation.bars ?? style.bars
@@ -638,34 +660,87 @@ export default function LookPanel({ style, variation, onStyle, onPatch }: Props)
         </div>
 
         {showHook && (
-          <div className="relative mt-2.5 rounded-xl border border-white/[0.10] bg-white/[0.02]">
-            <textarea
-              value={variation.hook}
-              onChange={(e) => onPatch({ hook: e.target.value.slice(0, 120) })}
-              rows={2}
-              spellCheck={false}
-              placeholder="Write your opening hook…"
-              aria-label="Hook text"
-              className="block w-full resize-none bg-transparent py-2 pr-9 pl-3 text-[11px] leading-snug text-white/75 outline-none placeholder:text-white/25 [@media(pointer:coarse)]:text-[16px]"
-            />
-            <button
-              type="button"
-              onClick={shuffleHook}
-              aria-label="Try a preset hook"
-              title="Random hook"
-              className="absolute top-0 right-0 rounded-tr-xl rounded-bl-xl border-b border-l border-white/[0.07] bg-white/[0.03] px-2.5 py-2 text-white/45 transition-colors hover:bg-white/[0.08] hover:text-white/90"
-            >
-              <span className="block size-[13px] overflow-hidden">
-                <Shuffle
-                  key={spin}
-                  size={13}
-                  strokeWidth={2}
-                  className={spin > 0 ? 'viryl-shuffle-in' : ''}
-                  aria-hidden
+          <>
+            <div className="relative mt-2.5 rounded-xl border border-white/[0.10] bg-white/[0.02]">
+              <textarea
+                value={variation.hook}
+                onChange={(e) => onPatch({ hook: e.target.value.slice(0, 120) })}
+                rows={2}
+                spellCheck={false}
+                placeholder="Write your opening hook…"
+                aria-label="Hook text"
+                className="block w-full resize-none bg-transparent py-2 pr-9 pl-3 text-[11px] leading-snug text-white/75 outline-none placeholder:text-white/25 [@media(pointer:coarse)]:text-[16px]"
+              />
+              <button
+                type="button"
+                onClick={shuffleHook}
+                aria-label="Try a preset hook"
+                title="Random hook"
+                className="absolute top-0 right-0 rounded-tr-xl rounded-bl-xl border-b border-l border-white/[0.07] bg-white/[0.03] px-2.5 py-2 text-white/45 transition-colors hover:bg-white/[0.08] hover:text-white/90"
+              >
+                <span className="block size-[13px] overflow-hidden">
+                  <Shuffle
+                    key={spin}
+                    size={13}
+                    strokeWidth={2}
+                    className={spin > 0 ? 'viryl-shuffle-in' : ''}
+                    aria-hidden
+                  />
+                </span>
+              </button>
+            </div>
+
+            <div className="mt-3">
+              <div className="flex items-center justify-between text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">
+                <span>Hide after</span>
+                <span className="tabular-nums text-white/60">
+                  {style.hook_duration && style.hook_duration > 0 ? `${style.hook_duration.toFixed(style.hook_duration % 1 === 0 ? 0 : 1)}s` : 'Full'}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Hide hook after"
+                className="mt-1.5 flex rounded-lg border border-white/[0.08] bg-[#0f0f0f] p-[2px]"
+              >
+                {([
+                  [0, 'Full'],
+                  [2, '2s'],
+                  [3, '3s'],
+                  [5, '5s'],
+                  [8, '8s'],
+                ] as const).map(([val, label]) => {
+                  const cur = style.hook_duration ?? 0
+                  const active = Math.abs(cur - val) < 0.01
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => set({ hook_duration: val })}
+                      className={`min-w-0 flex-1 rounded-[6px] px-0.5 py-1 text-[8.5px] font-semibold tracking-[0.06em] whitespace-nowrap uppercase transition-all ${
+                        active ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/70'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+              {(style.hook_duration ?? 0) > 0 && (
+                <input
+                  type="range"
+                  aria-label="Hook duration in seconds"
+                  min={1}
+                  max={15}
+                  step={0.5}
+                  value={style.hook_duration ?? 3}
+                  style={rangeFillStyle(style.hook_duration ?? 3, 1, 15)}
+                  onChange={(e) => set({ hook_duration: Number(e.target.value) })}
+                  className="viryl-range mt-2 w-full cursor-pointer"
                 />
-              </span>
-            </button>
-          </div>
+              )}
+            </div>
+          </>
         )}
 
         <div className="mt-3.5 flex items-center justify-between">
@@ -809,6 +884,75 @@ export default function LookPanel({ style, variation, onStyle, onPatch }: Props)
           />
         </div>
 
+        {/* Subtle Text Shadow */}
+        <div className="mt-3 flex items-center justify-between">
+          <span className="text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Shadow</span>
+          <Switch
+            label="Subtle text shadow"
+            on={Boolean(style.text_shadow)}
+            onChange={() =>
+              set({
+                text_shadow: !style.text_shadow,
+                text_shadow_amount: style.text_shadow_amount ?? 0.35,
+              })
+            }
+          />
+        </div>
+        {style.text_shadow && (
+          <div className="mt-2.5">
+            <div className="flex items-center justify-between text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">
+              <label htmlFor="text-shadow-amount">Amount</label>
+              <span className="tabular-nums text-white/60">
+                {Math.round((style.text_shadow_amount ?? 0.35) * 100)}%
+              </span>
+            </div>
+            <input
+              id="text-shadow-amount"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={style.text_shadow_amount ?? 0.35}
+              style={rangeFillStyle(style.text_shadow_amount ?? 0.35, 0, 1)}
+              onChange={(e) => set({ text_shadow_amount: Number(e.target.value) })}
+              className="viryl-range mt-2 w-full cursor-pointer"
+            />
+          </div>
+        )}
+
+        {/* Lyrics Position (Top / Center / Bottom) */}
+        {(mode === 'lyrics' || mode === 'both') && (
+          <div className="mt-3.5 flex items-center justify-between gap-2">
+            <span className="text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Position</span>
+            <div
+              role="group"
+              aria-label="Lyrics position"
+              className="flex rounded-lg border border-white/[0.08] bg-[#0f0f0f] p-[2px]"
+            >
+              {([
+                ['top', 'Top'],
+                ['center', 'Center'],
+                ['bottom', 'Bottom'],
+              ] as const).map(([val, label]) => {
+                const active = (style.lyric_position ?? 'center') === val
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => set({ lyric_position: val })}
+                    className={`rounded-[5px] px-2 py-1 text-[8.5px] font-semibold tracking-[0.08em] uppercase transition-all ${
+                      active ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/70'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Size Slider */}
         <div className="mt-3.5">
           <div className="flex items-center justify-between text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">
@@ -854,7 +998,7 @@ export default function LookPanel({ style, variation, onStyle, onPatch }: Props)
                 type="button"
                 aria-pressed={active}
                 onClick={() => set({ cut_density: val })}
-                className={`flex-1 rounded-[6px] py-1.5 text-[9px] font-semibold tracking-[0.1em] uppercase transition-all ${
+                className={`min-w-0 flex-1 rounded-[6px] px-0.5 py-1.5 text-[9px] font-semibold tracking-[0.06em] whitespace-nowrap uppercase transition-all ${
                   active ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/70'
                 }`}
               >
@@ -866,6 +1010,100 @@ export default function LookPanel({ style, variation, onStyle, onPatch }: Props)
         <div className="mt-3 flex items-center justify-between">
           <span className="text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Beat zoom</span>
           <Switch label="Beat zoom" on={style.beat_zoom} onChange={() => set({ beat_zoom: !style.beat_zoom })} />
+        </div>
+      </section>
+
+      {/* Automate: Auto-Direct, Transitions, Loop, Speed Ramp & Color Match */}
+      <section className="border-t border-white/[0.08] pt-4">
+        <div className="flex items-center justify-between">
+          <Label>Automate</Label>
+          {isAutoDirected && (
+            <span className="inline-flex items-center gap-1 text-[8.5px] font-semibold tracking-[0.12em] text-[#00c884] uppercase">
+              <Check size={10} strokeWidth={2.5} aria-hidden />
+              Active
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={!onAutoDirect}
+          onClick={() => {
+            onAutoDirect?.()
+            setAutoFlash(true)
+            if (autoTimerRef.current !== null) window.clearTimeout(autoTimerRef.current)
+            autoTimerRef.current = window.setTimeout(() => setAutoFlash(false), 2200)
+          }}
+          className={`mt-2.5 flex h-[30px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-[9.5px] font-semibold tracking-[0.14em] uppercase transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
+            autoFlash || isAutoDirected
+              ? 'border-[#00c884]/40 bg-[#00c884]/[0.10] text-[#00c884]'
+              : 'border-white/[0.12] bg-[#0f0f0f] text-white/85 hover:border-white/[0.24] hover:bg-[#19191b] hover:text-white'
+          }`}
+        >
+          {autoFlash ? (
+            <>
+              <Check size={12} strokeWidth={2.4} aria-hidden />
+              Auto-Directed
+            </>
+          ) : (
+            <>
+              <Sparkles size={11} strokeWidth={2} aria-hidden />
+              Auto-Direct
+            </>
+          )}
+        </button>
+
+        <div className="mt-3.5">
+          <span className="block text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Transition</span>
+          <div
+            role="group"
+            aria-label="Shot transition"
+            className="mt-2 flex rounded-lg border border-white/[0.08] bg-[#0f0f0f] p-[2px]"
+          >
+            {TRANSITIONS.map(([val, text]) => {
+              const active = transition === val
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => set({ transition: val })}
+                  className={`min-w-0 flex-1 rounded-[6px] px-0.5 py-1.5 text-[8px] font-semibold tracking-[0.04em] whitespace-nowrap uppercase transition-all ${
+                    active ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/70'
+                  }`}
+                >
+                  {text}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="mt-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Seamless loop</span>
+            <Switch
+              label="Seamless loop"
+              on={seamlessLoop}
+              onChange={() => set({ seamless_loop: !seamlessLoop })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Drop speed ramp</span>
+            <Switch
+              label="Drop speed ramp"
+              on={speedRamp}
+              onChange={() => set({ speed_ramp: !speedRamp })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Auto color match</span>
+            <Switch
+              label="Auto color match"
+              on={autoColorMatch}
+              onChange={() => set({ auto_color_match: !autoColorMatch })}
+            />
+          </div>
         </div>
       </section>
     </div>

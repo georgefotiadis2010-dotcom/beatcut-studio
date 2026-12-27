@@ -327,7 +327,7 @@ def upload_clips(files: list[UploadFile], pack_tag: str = Form(clips.DEFAULT_TAG
         name = Path(file.filename or "").name
         extension = Path(name).suffix.lower()
         if extension not in clips.VIDEO_EXTENSIONS:
-            errors.append({"name": name, "detail": "Only .mp4 and .mov files work here."})
+            errors.append({"name": name, "detail": "Only .mp4, .mov or .webm files work here."})
             continue
         clip_id = uuid.uuid4().hex[:12]
         path = config.CLIPS_DIR / f"{clip_id}{extension}"

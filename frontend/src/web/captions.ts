@@ -7,7 +7,6 @@ export const WIDTH = 1080
 export const HEIGHT = 1920
 const SIDE_MARGIN = 96
 const ROOM = WIDTH - 2 * SIDE_MARGIN
-const HOOK_SEC = 3.2
 const COVER_SIZE = 800
 const COVER_TOP = 440
 export const BAR_SHARE = CINEMATIC_BAR_SHARE
@@ -54,6 +53,7 @@ export type StageZones = {
   lyricCenterY: number
   lyricRoom: number
   subtitleBottomOffset: number
+  lyricPosition: 'top' | 'center' | 'bottom'
 }
 
 const ease = (from: number, to: number, share: number) => from + (to - from) * Math.max(0, Math.min(1, share))
@@ -73,14 +73,25 @@ function hexWithAlpha(color: string, alpha: number): string {
  * Compute pixel-accurate vertical/horizontal safe zones for lyrics, subtitles, and hooks
  * across full-frame, subtle bars, and cinematic 16:9 letterbox bars.
  */
-export function getStageZones(barShare: number, safeZone: boolean, subtitleUnclampedBottom = 0.07): StageZones {
+export function getStageZones(
+  barShare: number,
+  safeZone: boolean,
+  subtitleUnclampedBottom = 0.07,
+  lyricPosition: 'top' | 'center' | 'bottom' = 'center',
+): StageZones {
   const safeTop = safeZone ? SAFE_TOP : 0.045
   const safeBottom = safeZone ? 1 - SAFE_BOTTOM : 0.93
   const minFrac = barShare > 0 ? Math.max(safeTop, barShare + BAR_PAD) : safeTop
   const maxFrac = barShare > 0 ? Math.min(safeBottom, 1 - barShare - BAR_PAD) : safeBottom
   const lyricMinY = HEIGHT * Math.min(minFrac, maxFrac)
   const lyricMaxY = HEIGHT * Math.max(minFrac, maxFrac)
-  const targetCenter = HEIGHT * (barShare > 0 ? 0.5 : OPTICAL_CENTER_Y)
+  const bandH = Math.max(0, lyricMaxY - lyricMinY)
+  const targetCenter =
+    lyricPosition === 'top'
+      ? lyricMinY + bandH * 0.16
+      : lyricPosition === 'bottom'
+        ? lyricMinY + bandH * 0.84
+        : HEIGHT * (barShare > 0 ? 0.5 : OPTICAL_CENTER_Y)
   const lyricCenterY = Math.max(lyricMinY, Math.min(lyricMaxY, targetCenter))
   const lyricRoom = safeZone ? Math.min(ROOM, WIDTH - 2 * SAFE_RIGHT_PAD) : ROOM
   const barFloor = barShare > 0 ? barShare + 0.035 : 0
@@ -95,6 +106,7 @@ export function getStageZones(barShare: number, safeZone: boolean, subtitleUncla
     lyricCenterY,
     lyricRoom,
     subtitleBottomOffset,
+    lyricPosition,
   }
 }
 
@@ -365,7 +377,7 @@ export function captionPainter(opts: Options) {
   const textColor = invert ? '#ffffff' : (opts.color ?? style.text_color ?? '#ffffff')
   const scale = Math.max(0.65, Math.min(1.45, opts.lyricScale ?? style.lyric_scale ?? 1))
   const last = ending ?? Infinity
-  const zones = getStageZones(barShare, safeZone, look.bottom[1])
+  const zones = getStageZones(barShare, safeZone, look.bottom[1], style.lyric_position ?? 'center')
 
   const shown =
     show === 'both' || show === 'lyrics'
@@ -383,6 +395,22 @@ export function captionPainter(opts: Options) {
   const hookBand = getHookBand(barShare, isBoth, style.hook_position, zones)
   const hookInBlackBar = barShare >= CINEMATIC_BAR_THRESHOLD && (isBoth || style.hook_position === 'top')
   const hookMaxWidth = hookBand.minY >= HEIGHT * 0.36 ? zones.lyricRoom : WIDTH * 0.82
+  const useSubtleShadow = Boolean(style.text_shadow) && !invert
+  const shadowAmount = Math.max(0, Math.min(1, style.text_shadow_amount ?? 0.35))
+  let shadowCanvas: HTMLCanvasElement | OffscreenCanvas | null = null
+  let shadowCtx: Context | null = null
+  const getShadowCtx = (): Context | null => {
+    if (!useSubtleShadow) return null
+    if (!shadowCanvas) {
+      shadowCanvas =
+        typeof OffscreenCanvas !== 'undefined'
+          ? new OffscreenCanvas(WIDTH, HEIGHT)
+          : Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT })
+      shadowCtx = shadowCanvas.getContext('2d') as Context | null
+    }
+    if (shadowCtx) shadowCtx.clearRect(0, 0, WIDTH, HEIGHT)
+    return shadowCtx
+  }
 
   return (ctx: Context, t: number) => {
     if (ending !== null && t >= ending) {
@@ -397,48 +425,66 @@ export function captionPainter(opts: Options) {
       return
     }
 
-    // Draw lyrics group (composited AFTER the video filter pass so text stays tack-sharp)
-    const group = groups.find((g) => t >= g.words[0].start && t < g.end)
-    if (group) {
-      ctx.save()
-      if (invert) ctx.globalCompositeOperation = 'difference'
-      drawGroup(ctx, group, look, textColor, zones, scale, invert, t)
-      ctx.restore()
+    const renderTextLayer = (target: Context) => {
+      // Draw lyrics group (composited AFTER the video filter pass so text stays tack-sharp)
+      const group = groups.find((g) => t >= g.words[0].start && t < g.end)
+      if (group) {
+        target.save()
+        if (invert) target.globalCompositeOperation = 'difference'
+        drawGroup(target, group, look, textColor, zones, scale, invert, t)
+        target.restore()
+      }
+
+      // Draw hook (optionally hides after `style.hook_duration` seconds with a smooth fade-out)
+      const hookDuration = style.hook_duration && style.hook_duration > 0 ? style.hook_duration : Infinity
+      if (hasHook && t < hookDuration) {
+        target.save()
+        const hookFade = Number.isFinite(hookDuration) ? ease(0, 1, (hookDuration - t) / 0.25) : 1
+        target.globalAlpha = hookFade
+        if (isBoth) {
+          drawHookText(
+            target,
+            opts.hook.trim(),
+            Math.round(style.hook_size * 0.72),
+            hookBand,
+            hookMaxWidth,
+            look,
+            '#ffffff',
+            true,
+            false,
+          )
+        } else {
+          const useInvert = invert && !hookInBlackBar
+          if (useInvert) target.globalCompositeOperation = 'difference'
+          drawHookText(
+            target,
+            opts.hook.trim(),
+            Math.round(style.hook_size * 0.9),
+            hookBand,
+            hookMaxWidth,
+            look,
+            hookInBlackBar ? '#ffffff' : textColor,
+            false,
+            useInvert,
+          )
+        }
+        target.restore()
+      }
     }
 
-    // Draw hook
-    if (hasHook && (isBoth || t < HOOK_SEC || show === 'hook')) {
+    const layerCtx = getShadowCtx()
+    if (layerCtx && shadowCanvas) {
+      renderTextLayer(layerCtx)
       ctx.save()
-      const hookFade = isBoth || show === 'hook' ? 1 : ease(0, 1, (HOOK_SEC - t) / 0.2)
-      ctx.globalAlpha = hookFade
-      if (isBoth) {
-        drawHookText(
-          ctx,
-          opts.hook.trim(),
-          Math.round(style.hook_size * 0.72),
-          hookBand,
-          hookMaxWidth,
-          look,
-          '#ffffff',
-          true,
-          false,
-        )
-      } else {
-        const useInvert = invert && !hookInBlackBar
-        if (useInvert) ctx.globalCompositeOperation = 'difference'
-        drawHookText(
-          ctx,
-          opts.hook.trim(),
-          Math.round(style.hook_size * 0.9),
-          hookBand,
-          hookMaxWidth,
-          look,
-          hookInBlackBar ? '#ffffff' : textColor,
-          false,
-          useInvert,
-        )
-      }
+      const alpha = (0.16 + shadowAmount * 0.42).toFixed(3)
+      ctx.shadowColor = `rgba(0,0,0,${alpha})`
+      ctx.shadowBlur = 6 + shadowAmount * 22
+      ctx.shadowOffsetX = 0
+      ctx.shadowOffsetY = 2 + shadowAmount * 6
+      ctx.drawImage(shadowCanvas as CanvasImageSource, 0, 0)
       ctx.restore()
+    } else {
+      renderTextLayer(ctx)
     }
   }
 }
@@ -593,7 +639,12 @@ function drawGroup(
     const lines = ctx.measureText(fullText).width > lyricRoom ? wrap(ctx, fullText, lyricRoom) : [fullText]
     ctx.textAlign = 'center'
     const bottomEdgeY = HEIGHT * (1 - subtitleBottomOffset)
-    const startY = Math.max(lyricMinY + lineH / 2, bottomEdgeY - (lines.length - 0.5) * lineH)
+    const startY =
+      zones.lyricPosition === 'top'
+        ? lyricMinY + lineH * 0.65
+        : zones.lyricPosition === 'center'
+          ? Math.max(lyricMinY + lineH / 2, lyricCenterY - ((lines.length - 1) * lineH) / 2)
+          : Math.max(lyricMinY + lineH / 2, bottomEdgeY - (lines.length - 0.5) * lineH)
     ctx.strokeStyle = '#000000'
     ctx.lineWidth = Math.max(8, outline * 2)
     lines.forEach((line, i) => {

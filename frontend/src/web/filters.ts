@@ -1,3 +1,5 @@
+import type { TransitionType } from '../api'
+
 // Real WebGL2 multi-pass video filter engine matching the real Viryl Studio screen recording
 // (ORIGINAL, DOTS, GOD RAYS, MONITOR, B&W) plus FILM and PHOSPHOR CRT studio modes, with a
 // high-craft Canvas2D fallback for zero black frames.
@@ -1477,5 +1479,207 @@ export function drawOverlays(
     ctx.fillStyle = '#000000'
     ctx.fillRect(0, 0, width, bar)
     ctx.fillRect(0, height - bar, width, bar)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// #6 Beat-synced transitions & #8 Auto color match (shared preview & export)
+// ---------------------------------------------------------------------------
+
+let transitionScratch: HTMLCanvasElement | null = null
+let transitionScratchCtx: CanvasRenderingContext2D | null = null
+
+function getTransitionScratch(width: number, height: number) {
+  if (!transitionScratch) {
+    transitionScratch = document.createElement('canvas')
+    transitionScratchCtx = transitionScratch.getContext('2d', { alpha: false })
+  }
+  if (transitionScratch.width !== width || transitionScratch.height !== height) {
+    transitionScratch.width = width
+    transitionScratch.height = height
+  }
+  return { canvas: transitionScratch, ctx: transitionScratchCtx! }
+}
+
+/** Deterministic PRNG for repeatable glitch transitions across preview & MP4 export. */
+function hash01(seed: number): number {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123
+  return x - Math.floor(x)
+}
+
+/** Applies a beat-synced cut transition with a smooth decay envelope (default 0.14s). */
+export function drawTransition(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  type: TransitionType = 'none',
+  localTime: number,
+  duration = 0.14,
+): void {
+  if (type === 'none' || duration <= 0 || localTime < 0 || localTime >= duration) return
+  const p = Math.max(0, Math.min(1, localTime / duration))
+  const e = (1 - p) * (1 - p) // crisp onset, smooth cubic-like decay
+  if (e <= 0.002) return
+
+  if (type === 'flash') {
+    const grad = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      0,
+      width / 2,
+      height / 2,
+      Math.hypot(width, height) * 0.62,
+    )
+    grad.addColorStop(0, `rgba(255,255,255,${(0.72 * e).toFixed(3)})`)
+    grad.addColorStop(1, `rgba(255,244,228,${(0.46 * e).toFixed(3)})`)
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+    return
+  }
+
+  if (type === 'dip') {
+    ctx.save()
+    ctx.fillStyle = `rgba(0,0,0,${(0.84 * e).toFixed(3)})`
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+    return
+  }
+
+  if (type === 'zoom') {
+    const { canvas: scratch, ctx: sctx } = getTransitionScratch(width, height)
+    sctx.drawImage(ctx.canvas, 0, 0, width, height)
+    const z1 = 1 + 0.095 * e
+    const z2 = 1 + 0.17 * e
+    ctx.save()
+    ctx.drawImage(scratch, (width - width * z1) / 2, (height - height * z1) / 2, width * z1, height * z1)
+    ctx.globalAlpha = 0.42 * e
+    ctx.drawImage(scratch, (width - width * z2) / 2, (height - height * z2) / 2, width * z2, height * z2)
+    ctx.restore()
+    return
+  }
+
+  if (type === 'glitch') {
+    const { canvas: scratch, ctx: sctx } = getTransitionScratch(width, height)
+    sctx.drawImage(ctx.canvas, 0, 0, width, height)
+    const tick = Math.floor(localTime * 60) + 1
+    const bands = 7
+    ctx.save()
+    for (let i = 0; i < bands; i++) {
+      const y = Math.floor(hash01(tick * 13 + i * 7.3) * height)
+      const h = Math.max(4, Math.floor((0.02 + hash01(tick * 19 + i * 11.7) * 0.09) * height))
+      const dx = Math.round((hash01(tick * 29 + i * 5.1) - 0.5) * 0.09 * width * e)
+      ctx.drawImage(scratch, 0, y, width, h, dx, y, width, h)
+    }
+    // Subtle cyan/magenta edge split + crisp scan tear bar
+    ctx.globalCompositeOperation = 'screen'
+    ctx.globalAlpha = 0.24 * e
+    const shift = Math.max(2, Math.round(0.014 * width * e))
+    ctx.drawImage(scratch, shift, 0, width, height)
+    ctx.fillStyle = '#ff3b7f'
+    ctx.fillRect(0, 0, shift, height)
+    ctx.fillStyle = '#3de8ff'
+    ctx.fillRect(width - shift, 0, shift, height)
+    const tearY = Math.floor(hash01(tick * 41) * height)
+    ctx.globalAlpha = 0.42 * e
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, tearY, width, Math.max(2, Math.round(height * 0.003)))
+    ctx.restore()
+  }
+}
+
+export type ColorStats = {
+  meanR: number
+  meanG: number
+  meanB: number
+  luma: number
+}
+
+let statsCanvas: HTMLCanvasElement | null = null
+let statsCtx: CanvasRenderingContext2D | null = null
+
+/** Computes fast trimmed mean RGB & luma (0..1) on a 32×32 downsample for cross-clip matching. */
+export function computeColorStats(source: FilterSource): ColorStats {
+  if (!statsCanvas) {
+    statsCanvas = Object.assign(document.createElement('canvas'), { width: 32, height: 32 })
+    statsCtx = statsCanvas.getContext('2d', { willReadFrequently: true })
+  }
+  const sctx = statsCtx!
+  sctx.clearRect(0, 0, 32, 32)
+  sctx.drawImage(source, 0, 0, 32, 32)
+  const data = sctx.getImageData(0, 0, 32, 32).data
+
+  let sr = 0, sg = 0, sb = 0, count = 0
+  let ar = 0, ag = 0, ab = 0
+  const total = 32 * 32
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i] / 255
+    const g = data[i + 1] / 255
+    const b = data[i + 2] / 255
+    ar += r
+    ag += g
+    ab += b
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (l > 0.03 && l < 0.97) {
+      sr += r
+      sg += g
+      sb += b
+      count++
+    }
+  }
+  const n = count > 24 ? count : total
+  const meanR = (count > 24 ? sr : ar) / n
+  const meanG = (count > 24 ? sg : ag) / n
+  const meanB = (count > 24 ? sb : ab) / n
+  const luma = 0.2126 * meanR + 0.7152 * meanG + 0.0722 * meanB
+  return { meanR, meanG, meanB, luma }
+}
+
+/** Gently normalizes exposure & white-balance bias toward a neutral target using fast GPU compositing. */
+export function applyColorMatch(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  stats: ColorStats,
+): void {
+  const targetLuma = 0.44
+  const rawGain = targetLuma / Math.max(stats.luma, 0.12)
+  const gain = Math.max(0.78, Math.min(1.28, rawGain))
+  const adj = 1 + (gain - 1) * 0.55
+
+  if (adj > 1.015) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    ctx.globalAlpha = Math.min(0.28, (adj - 1) * 0.85)
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+  } else if (adj < 0.985) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'multiply'
+    ctx.globalAlpha = Math.min(0.28, (1 - adj) * 0.9)
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+  }
+
+  // Gentle white-balance neutralizer (preserves intentional moody neon casts)
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+  const biasR = clamp((stats.luma - stats.meanR) * 0.34, -0.08, 0.08)
+  const biasG = clamp((stats.luma - stats.meanG) * 0.34, -0.08, 0.08)
+  const biasB = clamp((stats.luma - stats.meanB) * 0.34, -0.08, 0.08)
+  const maxBias = Math.max(Math.abs(biasR), Math.abs(biasG), Math.abs(biasB))
+  if (maxBias > 0.012) {
+    const tr = Math.round(clamp(128 + biasR * 255 * 2.4, 64, 192))
+    const tg = Math.round(clamp(128 + biasG * 255 * 2.4, 64, 192))
+    const tb = Math.round(clamp(128 + biasB * 255 * 2.4, 64, 192))
+    ctx.save()
+    ctx.globalCompositeOperation = 'soft-light'
+    ctx.globalAlpha = Math.min(0.26, maxBias * 3.0)
+    ctx.fillStyle = `rgb(${tr},${tg},${tb})`
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
   }
 }

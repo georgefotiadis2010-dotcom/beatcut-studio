@@ -5,15 +5,19 @@ import captions from '../captions.json'
 import { buildBeatPlan, captionWords, endingStart, FPS, toFrames } from '../plan'
 import { captionPainter, HEIGHT, makeEndingCard, resolveLook, WIDTH } from '../web/captions'
 import {
+  applyColorMatch,
+  computeColorStats,
   createFilterProcessor,
   DEFAULT_DOTS_COLOR,
   DEFAULT_DOTS_SIZE,
   DEFAULT_GODRAYS_INTENSITY,
   DEFAULT_MONITOR_SCHEME,
   drawOverlays,
+  drawTransition,
   getBarShare,
   makeGrainCanvas,
   resolveVideoFilter,
+  type ColorStats,
   type FilterProcessor,
 } from '../web/filters'
 
@@ -179,6 +183,7 @@ export default function LivePreview({
   const processorRef = useRef<FilterProcessor | null>(null)
   const stagingCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const lastRawFrameRef = useRef<HTMLCanvasElement | null>(null)
+  const colorStatsRef = useRef(new Map<string, ColorStats>())
   const filteredFrameRef = useRef<HTMLCanvasElement | null>(null)
   const prevFilteredRef = useRef<HTMLCanvasElement | null>(null)
   const hasRawFrameRef = useRef(false)
@@ -250,6 +255,28 @@ export default function LivePreview({
     [project.beats, project.energy_curve, trim.start, trim.end, style.cut_density],
   )
   const lengths = useMemo(() => toFrames(plan).map((n) => n / FPS), [plan])
+  const effectiveTransition = style.transition ?? 'none'
+  const effectiveColorMatch = Boolean(style.auto_color_match)
+  // Drop shot used for the 0.5x -> 1x speed ramp (mirrors export in web/render.ts)
+  const dropShot = useMemo(() => {
+    if (!style.speed_ramp || lengths.length < 2) return -1
+    const frames = lengths.map((l) => Math.round(l * FPS))
+    const target = project.downbeats.find((t) => t >= trim.start + (trim.end - trim.start) * 0.15 && t < trim.end)
+    let drop = -1
+    if (target !== undefined) {
+      const dropFrame = Math.round((target - trim.start) * FPS)
+      let acc = 0
+      for (let i = 0; i < frames.length; i++) {
+        if (dropFrame >= acc && dropFrame < acc + frames[i]) {
+          drop = i === 0 ? 1 : i
+          break
+        }
+        acc += frames[i]
+      }
+    }
+    if (drop < 0) drop = Math.min(frames.length - 1, Math.max(1, Math.floor(frames.length * 0.35)))
+    return drop
+  }, [style.speed_ramp, lengths, project.downbeats, trim.start, trim.end])
   const realWords = useMemo(
     () =>
       effectiveShow === 'both' || effectiveShow === 'lyrics'
@@ -441,6 +468,22 @@ export default function LivePreview({
 
     let frame = 0
     const startWall = performance.now()
+    /** Extra seconds to add to `local` so the drop shot plays 0.5x -> 1x like the export. */
+    const rampOffset = (local: number, shotIndex: number) => {
+      if (shotIndex !== dropShot) return 0
+      const count = Math.max(1, Math.round((lengths[shotIndex] ?? 1) * FPS))
+      const ramp = Math.max(1, count * 0.45)
+      const i = Math.max(0, local * FPS)
+      const p = Math.min(1, i / ramp)
+      const off = i <= ramp ? ramp * (p - (1 - (1 - p) ** 3) / 6) : ramp * (1 - 1 / 6) + (i - ramp)
+      return off / FPS - local
+    }
+    const rampRate = (local: number, shotIndex: number) => {
+      if (shotIndex !== dropShot) return 1
+      const count = Math.max(1, Math.round((lengths[shotIndex] ?? 1) * FPS))
+      const p = Math.min(1, Math.max(0, local * FPS) / Math.max(1, count * 0.45))
+      return 0.5 + 0.5 * (1 - (1 - p) ** 2)
+    }
     const tick = () => {
       const now = performance.now()
       const duration = Math.max(0.1, trim.end - trim.start)
@@ -494,9 +537,11 @@ export default function LivePreview({
         const filteredCanvas = ensureCanvas(filteredFrameRef)
 
         if (activeSlot && pick) {
-          const want = clampVideoTime(activeSlot.el, pick.start + local)
+          const want = clampVideoTime(activeSlot.el, pick.start + local + rampOffset(local, shot))
           // Clear preparedFor so if this slot is later reused for a different offset it re-prepares cleanly
           activeSlot.preparedFor = null
+          const wantRate = rampRate(local, shot)
+          if (Math.abs(activeSlot.el.playbackRate - wantRate) > 0.01) activeSlot.el.playbackRate = wantRate
 
           if (playing) {
             requestSeek(activeSlot, want, now, 280)
@@ -530,9 +575,10 @@ export default function LivePreview({
             const scale = Math.max(WIDTH / activeSlot.el.videoWidth, HEIGHT / activeSlot.el.videoHeight) * zoom
             const w = activeSlot.el.videoWidth * scale
             const h = activeSlot.el.videoHeight * scale
+            const panX = Math.max(0, Math.min(1, pick.pan_x ?? 0.5))
             rctx.fillStyle = '#09090b'
             rctx.fillRect(0, 0, WIDTH, HEIGHT)
-            rctx.drawImage(activeSlot.el, (WIDTH - w) / 2, (HEIGHT - h) / 2, w, h)
+            rctx.drawImage(activeSlot.el, (WIDTH - w) * panX, (HEIGHT - h) / 2, w, h)
             hasRawFrameRef.current = true
           }
         }
@@ -540,27 +586,40 @@ export default function LivePreview({
         // Render filtered video layer to filteredCanvas (holding last good raw frame during seeks = zero black flash)
         const fctx = filteredCanvas.getContext('2d', { alpha: false })!
         if (hasRawFrameRef.current) {
-          if (effectiveFilter !== 'none') {
+          if (effectiveFilter !== 'none' || effectiveColorMatch) {
             const sc = ensureCanvas(stagingCanvasRef)
-            sc.getContext('2d', { alpha: false })!.drawImage(rawCanvas, 0, 0)
-            if (!processorRef.current) processorRef.current = createFilterProcessor()
-            processorRef.current.process(
-              sc,
-              fctx,
-              WIDTH,
-              HEIGHT,
-              {
-                filter: effectiveFilter,
-                dotsSize: effectiveDotsSize,
-                dotsColorMode: effectiveDotsColor,
-                monitorScheme: effectiveMonitorScheme,
-                phosphorScheme: effectivePhosphor,
-                phosphorMode: effectivePhosphorMode,
-                phosphorDensity: effectivePhosphorDensity,
-                intensity: filterIntensity,
-              },
-              t,
-            )
+            const sctx = sc.getContext('2d', { alpha: false })!
+            sctx.drawImage(rawCanvas, 0, 0)
+            if (effectiveColorMatch && activeSlot) {
+              let stats = colorStatsRef.current.get(activeSlot.clipId)
+              if (!stats) {
+                stats = computeColorStats(sc)
+                colorStatsRef.current.set(activeSlot.clipId, stats)
+              }
+              applyColorMatch(sctx, WIDTH, HEIGHT, stats)
+            }
+            if (effectiveFilter === 'none') {
+              fctx.drawImage(sc, 0, 0)
+            } else {
+              if (!processorRef.current) processorRef.current = createFilterProcessor()
+              processorRef.current.process(
+                sc,
+                fctx,
+                WIDTH,
+                HEIGHT,
+                {
+                  filter: effectiveFilter,
+                  dotsSize: effectiveDotsSize,
+                  dotsColorMode: effectiveDotsColor,
+                  monitorScheme: effectiveMonitorScheme,
+                  phosphorScheme: effectivePhosphor,
+                  phosphorMode: effectivePhosphorMode,
+                  phosphorDensity: effectivePhosphorDensity,
+                  intensity: filterIntensity,
+                },
+                t,
+              )
+            }
           } else {
             fctx.drawImage(rawCanvas, 0, 0)
           }
@@ -584,6 +643,11 @@ export default function LivePreview({
           if (p >= 1) fade.active = false
         } else {
           ctx.drawImage(filteredCanvas, 0, 0)
+        }
+
+        // Beat-synced cut transition on each shot onset (matches export: 0.14s envelope)
+        if (effectiveTransition !== 'none' && shot > 0) {
+          drawTransition(ctx, WIDTH, HEIGHT, effectiveTransition, local, 0.14)
         }
 
         const anim = barAnimRef.current
@@ -644,6 +708,9 @@ export default function LivePreview({
     effectivePhosphorDensity,
     filterIntensity,
     effectiveShow,
+    effectiveTransition,
+    effectiveColorMatch,
+    dropShot,
   ])
 
   return (
