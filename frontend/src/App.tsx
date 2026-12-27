@@ -1702,6 +1702,8 @@ export default function App() {
                     key={project.id}
                     project={project}
                     trim={trim}
+                    buffer={player.buffer}
+                    onEdit={() => player.playing && player.toggle()}
                     onChange={(lyrics) => setProject((now) => (now ? { ...now, lyrics } : now))}
                   />
                 ) : (

@@ -206,6 +206,119 @@ export function alignPlainLyrics(text: string, start: number, end: number): Word
   return sanitizeImported(out, duration)
 }
 
+function lyricNorm(word: string): string {
+  return word.toLowerCase().replace(/[^a-z0-9']+/g, '')
+}
+
+function similarLyric(a: string, b: string): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return true
+  if (Math.abs(a.length - b.length) > 2) return false
+  let misses = 0
+  const shorter = a.length < b.length ? a : b
+  const longer = a.length < b.length ? b : a
+  let i = 0
+  for (const ch of longer) {
+    if (ch === shorter[i]) i++
+    else misses++
+    if (misses > 1) return false
+  }
+  return misses + (shorter.length - i) <= 1
+}
+
+/** Words from pasted lyrics, skipping [Chorus]-style labels. */
+export function tokenizePlainLyrics(text: string): string[] {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, '').trim())
+    .filter((line) => line && !/^\[[^\]]*\]$/.test(line) && !/^\((?:verse|chorus|bridge|intro|outro|hook|pre-chorus|x\d+)[^)]*\)$/i.test(line))
+    .flatMap((line) => line.split(/\s+/).filter(Boolean))
+}
+
+/**
+ * Keep the pasted spellings and lock them to words the finder already heard.
+ * Unmatched pasted words share the gap between neighbouring heard words.
+ */
+export function alignKnownLyrics(heard: Word[], text: string, length: number): Word[] {
+  const known = tokenizePlainLyrics(text)
+  if (!known.length) return []
+  if (!heard.length) return alignPlainLyrics(text, 0, length)
+
+  const a = known.map(lyricNorm)
+  const b = heard.map((w) => lyricNorm(w.word))
+  const rows = a.length + 1
+  const cols = b.length + 1
+  const score = Array.from({ length: rows }, () => new Float64Array(cols))
+  const move = Array.from({ length: rows }, () => new Uint8Array(cols))
+  for (let i = 1; i < rows; i++) {
+    score[i][0] = -i
+    move[i][0] = 1
+  }
+  for (let j = 1; j < cols; j++) {
+    score[0][j] = -j
+    move[0][j] = 2
+  }
+  for (let i = 1; i < rows; i++) {
+    for (let j = 1; j < cols; j++) {
+      const match = score[i - 1][j - 1] + (similarLyric(a[i - 1], b[j - 1]) ? 2 : -1)
+      const del = score[i - 1][j] - 1
+      const ins = score[i][j - 1] - 1
+      if (match >= del && match >= ins) {
+        score[i][j] = match
+        move[i][j] = 0
+      } else if (del >= ins) {
+        score[i][j] = del
+        move[i][j] = 1
+      } else {
+        score[i][j] = ins
+        move[i][j] = 2
+      }
+    }
+  }
+
+  const paired: Array<Word | null> = Array.from({ length: known.length }, () => null)
+  let i = known.length
+  let j = heard.length
+  while (i > 0 || j > 0) {
+    const step = i === 0 ? 2 : j === 0 ? 1 : move[i][j]
+    if (step === 0) {
+      if (similarLyric(a[i - 1], b[j - 1])) {
+        paired[i - 1] = { word: known[i - 1], start: heard[j - 1].start, end: heard[j - 1].end }
+      }
+      i--
+      j--
+    } else if (step === 1) i--
+    else j--
+  }
+
+  const out: Word[] = known.map((word, index) => paired[index] ?? { word, start: -1, end: -1 })
+  let cursor = 0
+  while (cursor < out.length) {
+    if (out[cursor].start >= 0) {
+      cursor++
+      continue
+    }
+    let end = cursor
+    while (end < out.length && out[end].start < 0) end++
+    const from = cursor === 0 ? 0 : out[cursor - 1].end
+    const to = end < out.length ? out[end].start : Math.max(from + 0.2, length)
+    const filled = spreadWords(
+      out.slice(cursor, end).map((w) => w.word).join(' '),
+      from,
+      Math.max(from + 0.05, to),
+    )
+    for (let k = 0; k < filled.length; k++) out[cursor + k] = filled[k]
+    cursor = end
+  }
+  return sanitizeImported(out, length)
+}
+
+export function groupLyricPhrases(words: Word[]): Word[][] {
+  return groupLines(words)
+}
+
 function groupLines(words: Word[]): Word[][] {
   const lines: Word[][] = []
   let current: Word[] = []
