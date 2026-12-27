@@ -7,6 +7,7 @@ import type { Board, Clip, ClipColor, Lyrics, RenderStatus, Shot, Style, Whisper
 import { SAMPLE_RATE, scaleTempo, type Analysis } from './analysis'
 import { register, release } from './blobs'
 import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME } from './filters'
+import { lazy } from './lazy'
 import { mixDown, replaceSection, transcribe } from './lyrics'
 import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from './plan'
 import { Cancelled, renderVideo, toJpeg } from './render'
@@ -195,7 +196,7 @@ async function addClip(file: Blob, name: string, tag: string): Promise<Clip> {
     const track = await input.getPrimaryVideoTrack().catch(() => null)
     if (!track) throw new Error("This file couldn't be read as a video.")
     if ((await track.getCodec()) === 'prores') {
-      const { registerProresDecoder } = await import('@mediabunny/prores')
+      const { registerProresDecoder } = await lazy(() => import('@mediabunny/prores'))
       if (!proresReady) registerProresDecoder()
       proresReady = true
       return await addClip(await compact(input, track), name, tag)

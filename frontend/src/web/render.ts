@@ -19,6 +19,7 @@ import {
   resolveVideoFilter,
   type ColorStats,
 } from './filters'
+import { lazy } from './lazy'
 import { endingStart, FPS, toFrames } from './plan'
 import type { Recipe } from './store'
 
@@ -102,7 +103,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
     throw new Error("This browser can't make videos. Use an up-to-date Chrome, Edge or Safari.")
   }
   if (!(await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192_000 }))) {
-    const { registerAacEncoder } = await import('@mediabunny/aac-encoder')
+    const { registerAacEncoder } = await lazy(() => import('@mediabunny/aac-encoder'))
     registerAacEncoder()
   }
 

@@ -1,5 +1,6 @@
 import type captions from './captions.json'
 import { blobUrl } from './web/blobs'
+import { lazy } from './web/lazy'
 import type {
   ActiveVideoFilter,
   DotsColorMode,
@@ -141,7 +142,7 @@ export type ProjectSummary = Pick<Project, 'id' | 'name'>
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (IN_BROWSER) {
-    const { handle } = await import('./web/backend')
+    const { handle } = await lazy(() => import('./web/backend'))
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
     return handle(init?.method ?? 'GET', path, body) as Promise<T>
   }
