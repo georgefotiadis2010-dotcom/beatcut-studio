@@ -26,7 +26,13 @@ export const IN_BROWSER = import.meta.env.MODE === 'web'
 export type Section = { label: string; start: number; end: number }
 
 /** Times are seconds from the start of the trimmed clip. */
-export type Word = { word: string; start: number; end: number }
+export type Word = {
+  word: string
+  start: number
+  end: number
+  /** How sure the finder was, 0 to 1. Missing once a person has checked the word. */
+  confidence?: number
+}
 
 export type Lyrics = {
   words: Word[]
@@ -76,7 +82,7 @@ export type Style = {
 export type TemplateStyle = Omit<Style, 'hook_text' | 'more_hooks' | 'ending' | 'ending_text'>
 export type Template = { id: string; name: string; style: TemplateStyle }
 
-export type WhisperModel = 'base' | 'small'
+export type WhisperModel = 'accurate' | 'fast'
 
 export type Project = {
   id: string
@@ -172,8 +178,13 @@ export const saveTempo = (id: string, factor: number) =>
 
 export const saveStyle = (id: string, style: Style) =>
   send<Style>('PUT', `/projects/${id}/style`, style)
+/** What the Mac backend calls each choice. */
+const MAC_MODEL: Record<WhisperModel, string> = { accurate: 'small', fast: 'base' }
+
 export const transcribe = (id: string, model: WhisperModel, whole_song: boolean) =>
-  send<Lyrics>('POST', '/lyrics/transcribe', { project_id: id, model, whole_song })
+  send<Lyrics>('POST', '/lyrics/transcribe', {
+    project_id: id, model: IN_BROWSER ? model : MAC_MODEL[model], whole_song,
+  })
 export const saveLyrics = (id: string, { words, trim_start, trim_end }: Lyrics) =>
   send<Lyrics>('POST', '/lyrics/save', { project_id: id, words, trim_start, trim_end })
 

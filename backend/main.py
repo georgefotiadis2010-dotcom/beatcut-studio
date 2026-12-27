@@ -261,7 +261,7 @@ def get_cover(project_id: str) -> FileResponse:
 
 class TranscribeRequest(BaseModel):
     project_id: str
-    model: Literal["base", "small"] = "base"
+    model: Literal["base", "small", "medium"] = "small"
     whole_song: bool = False
 
 

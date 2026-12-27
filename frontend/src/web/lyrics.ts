@@ -2,7 +2,16 @@
 import type { Lyrics, WhisperModel, Word } from '../api'
 import { percentile } from './analysis'
 
-export type BrowserWhisperModel = WhisperModel | 'tiny'
+export type BrowserWhisperModel = WhisperModel | 'tiny' | 'base' | 'small'
+const WORKER_MODEL: Record<BrowserWhisperModel, 'tiny' | 'base' | 'small'> = {
+  accurate: 'small',
+  fast: 'base',
+  tiny: 'tiny',
+  base: 'base',
+  small: 'small',
+}
+/** Whisper's attention moves on to a word a little before it is sung. Measured on JamendoLyrics. */
+const ONSET_DELAY = 0.04
 export type LyricsPhase = 'decode' | 'download' | 'init' | 'detect' | 'transcribe' | 'done'
 export type LyricsProgress = {
   phase: LyricsPhase
@@ -18,7 +27,7 @@ const round = (n: number) => Math.round(n * 1000) / 1000
 
 const HALLUCINATION_TOKEN =
   /^(?:\[[^\]]*\]|\([^)]*\)|♪+|♫+|music|applause|laughter|instrumental|silence|amara\.org|subtitles?)$/i
-const CONTRACTION_OR_PUNCT = /^(?:['’](?:t|s|re|ve|ll|d|m|em|til)|n['’]t|[,.;:!?…]+|[)\]}]+)$/i
+const CONTRACTION_OR_PUNCT = /^(?:['’](?:t|s|re|ve|ll|d|m|em|til|all)|n['’]t|[,.;:!?…]+|[)\]}]+)$/i
 
 function emitProgress(detail: LyricsProgress, onStep?: (step: string) => void) {
   onStep?.(detail.step)
@@ -226,9 +235,10 @@ export async function transcribe(
 
   const words = await new Promise<Word[]>((resolve, reject) => {
     pending.set(id, { resolve, reject, onStep })
-    running.postMessage({ id, type: 'transcribe', audio, model }, [audio.buffer])
+    running.postMessage({ id, type: 'transcribe', audio, model: WORKER_MODEL[model] ?? 'small' }, [audio.buffer])
   })
-  return tightenAfterPauses(cleanWords(words, length))
+  const later = words.map((w) => ({ ...w, start: Math.min(w.start + ONSET_DELAY, Math.max(w.start, w.end - 0.05)) }))
+  return tightenAfterPauses(cleanWords(later, length))
 }
 
 /** All channels averaged into one. */
