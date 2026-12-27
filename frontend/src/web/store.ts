@@ -17,7 +17,15 @@ export type Recipe = {
   look: Style['caption_styles'][number]
   style: Style
   downbeats: number[]
-  shots: { clip: string; start: number }[]
+  shots: {
+    clip: string
+    start: number
+    duration?: number
+    speed?: number
+    reverse?: boolean
+    freeze?: boolean
+    filter?: Style['video_filter']
+  }[]
 }
 export type StoredVideo = {
   id: string

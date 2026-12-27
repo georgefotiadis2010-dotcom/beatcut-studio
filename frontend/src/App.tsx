@@ -15,7 +15,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  RotateCw,
   Shuffle,
   SlidersHorizontal,
   Trash2,
@@ -61,10 +60,12 @@ import LivePreview from './components/LivePreview'
 import LookPanel from './components/LookPanel'
 import LyricsTab from './components/LyricsTab'
 import MediaPanel from './components/MediaPanel'
+import ShotTimeline from './components/ShotTimeline'
 import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
 import VideoStage from './components/VideoStage'
 import { buildBeatPlan, FPS, lookFor, shotsFor, toFrames } from './plan'
+import { customTimeline, shotDurations, stampDurations, type ShotEdit } from './shots'
 import { formatTime, windowAt, type Trim } from './trim'
 import { useLoopPlayer } from './useLoopPlayer'
 import { useRender } from './useRender'
@@ -122,13 +123,14 @@ function makeVariation(style: Style, footage: Clip[], lengths: number[], number:
   }
 }
 
-function fitVariations(saved: Variation[], style: Style, footage: Clip[], lengths: number[]): Variation[] {
+function fitVariations(saved: Variation[], style: Style, footage: Clip[], lengths: number[], total: number): Variation[] {
   const known = new Set(footage.map((c) => c.id))
   const count = Math.max(saved.length, style.variant_count, 1)
   return Array.from({ length: Math.min(50, count) }, (_, i) => {
     const prev = saved[i]
-    const ok = prev && prev.shots.length === lengths.length && prev.shots.every((s) => known.has(s.clip))
-    if (ok) return { ...prev, look: resolveLook(prev.look) }
+    const custom = Boolean(prev && prev.shots.every((s) => known.has(s.clip)) && customTimeline(prev.shots, total))
+    const ok = prev && ((prev.shots.length === lengths.length && prev.shots.every((s) => known.has(s.clip))) || custom)
+    if (ok) return { ...prev, look: resolveLook(prev.look), shots: custom ? prev.shots : stampDurations(prev.shots, lengths) }
     const made = makeVariation(style, footage, lengths, i + 1)
     return prev
       ? {
@@ -206,8 +208,11 @@ export default function App() {
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
   const footage = useMemo(() => clips.filter((c) => !excluded.includes(c.id)), [clips, excluded])
-  const lengths = project && trim && style ? lengthsOf(project, trim, style) : []
+  const beatLengths = project && trim && style ? lengthsOf(project, trim, style) : []
   const current = variations[active] ?? variations[0]
+  const lengths = current ? shotDurations(current.shots, beatLengths) : beatLengths
+  const sameAsBeats = lengths.length === beatLengths.length && lengths.every((n, i) => Math.abs(n - beatLengths[i]) < 0.002)
+  const timelineEdited = Boolean(trim && current && customTimeline(current.shots, trim.end - trim.start) && !sameAsBeats)
   const safeShot = Math.min(shot, Math.max(0, (current?.shots.length ?? 1) - 1))
   const playingClip = current?.shots[safeShot]?.clip ?? null
   const totalDuration = trim ? Math.max(0.1, trim.end - trim.start) : 0
@@ -352,14 +357,15 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!project || !trim || !style || !footage.length || !lengths.length) return
+    if (!project || !trim || !style || !footage.length || !beatLengths.length) return
     setVariations((prev) => {
-      const next = fitVariations(prev.length ? prev : project.variations ?? [], style, footage, lengths)
+      const next = fitVariations(prev.length ? prev : project.variations ?? [], style, footage, beatLengths, trim.end - trim.start)
       setActive((n) => Math.max(0, Math.min(n, next.length - 1)))
+      const longest = Math.max(1, beatLengths.length, ...next.map((item) => item.shots.length))
+      setShot((n) => Math.max(0, Math.min(n, longest - 1)))
       return next
     })
-    setShot((n) => Math.max(0, Math.min(n, lengths.length - 1)))
-  }, [project?.id, trim?.start, trim?.end, style?.cut_density, footage, lengths.join(',')])
+  }, [project?.id, trim?.start, trim?.end, style?.cut_density, footage, beatLengths.join(',')])
 
   useEffect(() => {
     if (!project || !variations.length) return
@@ -405,6 +411,21 @@ export default function App() {
     pushUndo(variations)
     patchActive((item) => ({ ...item, shots: shotsFor(footage, lengths) }))
     setShuffleKey((k) => k + 1)
+  }
+
+  function beginShotEdit() {
+    pushUndo(variations)
+  }
+
+  function applyShots(shots: ShotEdit[]) {
+    patchActive((item) => ({ ...item, shots }))
+  }
+
+  function rebeatSync() {
+    if (!footage.length || !beatLengths.length) return
+    pushUndo(variations)
+    patchActive((item) => ({ ...item, shots: shotsFor(footage, beatLengths) }))
+    setShot(0)
   }
 
   // Studio keyboard shortcuts (Space, S, M, Cmd/Ctrl+Z, ArrowLeft/Right)
@@ -468,10 +489,11 @@ export default function App() {
   function replaceShot(clip: Clip) {
     if (!current || !lengths[safeShot]) return
     pushUndo(variations)
-    const room = Math.max(0, clip.duration - lengths[safeShot] - 0.1)
+    const speed = current.shots[safeShot]?.speed ?? 1
+    const room = Math.max(0, clip.duration - lengths[safeShot] * speed - 0.1)
     patchActive((item) => ({
       ...item,
-      shots: item.shots.map((s, i) => (i === safeShot ? { clip: clip.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
+      shots: item.shots.map((s, i) => (i === safeShot ? { ...s, clip: clip.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
     }))
   }
 
@@ -481,11 +503,12 @@ export default function App() {
     const candidates = footage.filter((c) => c.id !== currentClip)
     const pool = candidates.length ? candidates : footage
     const pick = pool[Math.floor(Math.random() * pool.length)]
-    const room = Math.max(0, pick.duration - lengths[index] - 0.1)
+    const speed = current.shots[index]?.speed ?? 1
+    const room = Math.max(0, pick.duration - lengths[index] * speed - 0.1)
     pushUndo(variations)
     patchActive((item) => ({
       ...item,
-      shots: item.shots.map((s, i) => (i === index ? { clip: pick.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
+      shots: item.shots.map((s, i) => (i === index ? { ...s, clip: pick.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
     }))
   }
 
@@ -1241,24 +1264,33 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* 0.5× | 1× | 2× Pacing speed pill */}
-                  <div className="hidden h-[30px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
-                    {PACING_OPTIONS.map((opt) => {
-                      const activeRate = style.cut_density === opt.value
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => changeStyle(project.id, { ...style, cut_density: opt.value })}
-                          className={`h-full rounded-[6px] px-2 text-[10.5px] font-medium tabular-nums transition ${
-                            activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      )
-                    })}
-                  </div>
+                  {timelineEdited ? (
+                    <button
+                      type="button"
+                      onClick={rebeatSync}
+                      className="hidden h-[30px] shrink-0 items-center rounded-lg border border-[#00c884]/35 bg-[#00c884]/10 px-2.5 text-[10.5px] font-semibold tracking-[0.06em] text-[#00c884] uppercase md:inline-flex"
+                    >
+                      Rebeat Sync
+                    </button>
+                  ) : (
+                    <div className="hidden h-[30px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
+                      {PACING_OPTIONS.map((opt) => {
+                        const activeRate = style.cut_density === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => changeStyle(project.id, { ...style, cut_density: opt.value })}
+                            className={`h-full rounded-[6px] px-2 text-[10.5px] font-medium tabular-nums transition ${
+                              activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
 
                   {/* Beat zoom quick toggle */}
                   <button
@@ -1273,142 +1305,27 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Bordered Scrubbable Timeline: Second Ruler + Beat Ticks + Flush 72.5px Shot Strip */}
-                <div className="overflow-x-auto rounded-[6px] border border-white/[0.10] bg-[#09090b]">
-                  <div
-                    className="relative min-w-full cursor-pointer"
-                    style={{ width: `${timelineZoom * 100}%` }}
-                    onPointerDown={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect()
-                      const share = Math.min(0.999, Math.max(0, (e.clientX - rect.left) / rect.width))
-                      player.seek(trim.start + share * totalDuration)
-                    }}
-                  >
-                    {/* Ruler with second numbers + beat half-ticks */}
-                    <div className="relative h-[24px] border-b border-white/[0.06]" aria-hidden>
-                      {secondMarkers.map((m) => (
-                        <span
-                          key={`sec-${m.sec}`}
-                          className="absolute top-0 bottom-0 flex flex-col justify-between"
-                          style={{ left: `${m.pct}%` }}
-                        >
-                          <span className="pl-1 font-mono text-[9px] leading-none text-white/40 tabular-nums pt-[3px]">
-                            {Math.round(m.sec)}
-                          </span>
-                          <span className="h-2 w-px bg-white/30" />
-                        </span>
-                      ))}
-                      {beatTicks.map((pct, i) => (
-                        <span
-                          key={`beat-${i}`}
-                          className={`absolute bottom-0 w-px ${i % 4 === 0 ? 'h-2 bg-white/25' : 'h-1 bg-white/[0.12]'}`}
-                          style={{ left: `${pct}%` }}
-                        />
-                      ))}
-                    </div>
-
-                    {/* Flush edge-to-edge 72.5px shot strip (zero gaps) */}
-                    <div className="relative flex h-[54px] gap-0 md:h-[72.5px]" aria-label="Shots">
-                      {current.shots.map((item, i) => {
-                        const isActive = i === safeShot
-                        return (
-                          <div
-                            key={`${item.clip}-${i}`}
-                            role="button"
-                            tabIndex={0}
-                            aria-pressed={isActive}
-                            aria-label={`Shot ${i + 1}`}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              jumpToShot(i)
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                jumpToShot(i)
-                              }
-                            }}
-                            className="group relative min-w-0 overflow-hidden transition-[filter] duration-150"
-                            style={{
-                              flex: `${Math.max(0.25, lengths[i] ?? 1)} 1 0%`,
-                              filter: isActive ? 'none' : 'brightness(0.72)',
-                            }}
-                          >
-                            <img src={thumbUrl(item.clip)} alt="" className="size-full object-cover" />
-                            <span
-                              className="pointer-events-none absolute inset-0"
-                              style={{
-                                boxShadow: isActive
-                                  ? 'inset 0 0 0 1.5px rgba(255,255,255,0.92)'
-                                  : 'inset -1px 0 0 rgba(0,0,0,0.45)',
-                              }}
-                            />
-                            {/* Hover Swap & Exclude controls (exact Viryl shot-hover layout) */}
-                            <span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/20 opacity-0 transition-opacity group-hover:opacity-100">
-                              <button
-                                type="button"
-                                aria-label={`Swap shot ${i + 1}`}
-                                title="Swap shot"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  swapSingleShot(i)
-                                }}
-                                className="pointer-events-auto flex size-6 items-center justify-center rounded-full bg-black/70 text-white/90 backdrop-blur-xs transition hover:scale-105 hover:bg-black"
-                              >
-                                <RotateCw size={11} aria-hidden />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Exclude clip from shot ${i + 1}`}
-                                title="Replace & exclude clip"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  if (footage.length > 1) {
-                                    pushUndo(variations, excluded)
-                                    changeExcluded(project.id, [...excluded, item.clip])
-                                  } else {
-                                    swapSingleShot(i)
-                                  }
-                                }}
-                                className="pointer-events-auto flex size-6 items-center justify-center rounded-full bg-black/70 text-white/80 backdrop-blur-xs transition hover:scale-105 hover:bg-red-500/80 hover:text-white"
-                              >
-                                <X size={11} aria-hidden />
-                              </button>
-                            </span>
-                          </div>
-                        )
-                      })}
-
-                      {/* White flash pulse on shuffle */}
-                      {shuffleKey > 0 && (
-                        <span
-                          key={shuffleKey}
-                          aria-hidden
-                          className="pointer-events-none absolute inset-0 bg-white"
-                          style={{ animation: 'shuffle-flash 450ms ease-out forwards' }}
-                        />
-                      )}
-                    </div>
-
-                    {/* Full-height white playhead + inverted triangle caret */}
-                    <span
-                      aria-hidden
-                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
-                      style={{ left: `${playProgress}%` }}
-                    >
-                      <span
-                        className="absolute top-0 left-1/2 -translate-x-1/2"
-                        style={{
-                          width: 0,
-                          height: 0,
-                          borderLeft: '4.5px solid transparent',
-                          borderRight: '4.5px solid transparent',
-                          borderTop: '6px solid #ffffff',
-                        }}
-                      />
-                    </span>
-                  </div>
-                </div>
+                <ShotTimeline
+                  shots={current.shots}
+                  lengths={lengths}
+                  clips={clips}
+                  footage={footage}
+                  beats={project.beats}
+                  trim={trim}
+                  zoom={timelineZoom}
+                  playProgress={playProgress}
+                  selected={safeShot}
+                  secondMarkers={secondMarkers}
+                  beatTicks={beatTicks}
+                  shuffleKey={shuffleKey}
+                  edited={timelineEdited}
+                  onSelect={(index) => jumpToShot(index)}
+                  onSeekShare={(share) => player.seek(trim.start + share * totalDuration)}
+                  onBeginEdit={beginShotEdit}
+                  onChange={applyShots}
+                  onSwap={swapSingleShot}
+                  onRebeat={rebeatSync}
+                />
               </div>
             </>
           ) : (

@@ -32,6 +32,33 @@ def slice_audio(path: Path, start: float, end: float) -> np.ndarray:
     return samples.copy()  # frombuffer is read-only, which torch warns about
 
 
+def emphasize_vocals(audio: np.ndarray) -> np.ndarray:
+    """Pull the sung line forward and push drums and bass back.
+
+    Whisper is a speech model. On a full mix it hears the beat as much as the
+    vocal, so a harmonic stem plus a light blend of the original keeps consonants
+    while dropping most of the kick and 808.
+    """
+    try:
+        import librosa
+
+        harmonic, _percussive = librosa.effects.hpss(audio, margin=2.0)
+        mixed = (0.84 * harmonic + 0.16 * audio).astype(np.float32)
+        # Cut rumble under the vocal so kick and 808s stop masking consonants.
+        from scipy.signal import lfilter
+
+        rc = 1 / (2 * np.pi * 120)
+        dt = 1 / WHISPER_RATE
+        alpha = rc / (rc + dt)
+        mixed = lfilter([alpha, -alpha], [1.0, -alpha], mixed).astype(np.float32)
+        peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
+        if peak > 1:
+            mixed /= peak
+        return mixed
+    except Exception:
+        return audio
+
+
 def clean_words(words: list[dict], length: float) -> list[dict]:
     """Sort words, keep them inside the clip and stop them overlapping."""
     cleaned: list[dict] = []
@@ -85,7 +112,7 @@ def replace_section(old: dict, words: list[dict], start: float, end: float) -> d
 def transcribe(path: Path, start: float, end: float, model_name: str) -> list[dict]:
     import whisper  # slow to import, so only load it when it's needed
 
-    audio = slice_audio(path, start, end)
+    audio = emphasize_vocals(slice_audio(path, start, end))
     with _lock:  # one at a time; the model isn't safe to share between threads
         if model_name not in _models:
             try:
@@ -101,6 +128,7 @@ def transcribe(path: Path, start: float, end: float, model_name: str) -> list[di
             fp16=False,
             # Stops one misheard line repeating through the rest of the clip.
             condition_on_previous_text=False,
+            temperature=0.0,
         )
     words = [word for segment in result["segments"] for word in segment["words"]]
     cleaned = clean_words(

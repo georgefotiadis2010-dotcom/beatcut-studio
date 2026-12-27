@@ -261,7 +261,7 @@ def get_cover(project_id: str) -> FileResponse:
 
 class TranscribeRequest(BaseModel):
     project_id: str
-    model: Literal["base", "small"] = "base"
+    model: Literal["base", "small", "medium"] = "small"
     whole_song: bool = False
 
 
@@ -444,11 +444,29 @@ class ClipChoice(BaseModel):
 class Shot(BaseModel):
     clip: str
     start: float = Field(ge=0)
+    duration: float | None = Field(default=None, gt=0)
+    speed: float | None = Field(default=None, gt=0)
+    reverse: bool | None = None
+    freeze: bool | None = None
+    filter: str | None = None
 
 
 class Variation(BaseModel):
     hook: str = Field("", max_length=120)
     look: str
+    color: str | None = None
+    invert: bool | None = None
+    bars: bool | None = None
+    bar_mode: str | None = None
+    show: str | None = None
+    filter: str | None = None
+    dots_size: float | None = None
+    dots_color: str | None = None
+    monitor_scheme: str | None = None
+    phosphor_scheme: str | None = None
+    phosphor_mode: str | None = None
+    phosphor_density: str | None = None
+    filter_intensity: float | None = None
     shots: list[Shot]
 
 

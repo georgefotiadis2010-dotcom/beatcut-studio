@@ -1,5 +1,5 @@
 // Deciding the cuts, shots and hooks. Shared by the live preview and the browser renderer.
-import type { CaptionStyle, Lyrics, Style, Word } from './api'
+import type { CaptionStyle, Lyrics, Style, VideoFilter, Word } from './api'
 import { percentile } from './web/analysis'
 
 export const FPS = 30
@@ -108,11 +108,21 @@ export function captionWords({ lyrics, trim_start, trim_end }: Timed): Word[] {
     .filter((w) => w.end - w.start >= 0.05)
 }
 
-export type ShotPick = { clip: string; start: number }
+export type ShotPick = {
+  clip: string
+  start: number
+  duration?: number
+  speed?: number
+  reverse?: boolean
+  freeze?: boolean
+  filter?: VideoFilter
+}
 
 export function shotsFor(clips: { id: string; duration: number }[], lengths: number[]): ShotPick[] {
-  return pickSlices(clips.map((c) => c.duration), lengths).map((s) => ({
+  return pickSlices(clips.map((c) => c.duration), lengths).map((s, i) => ({
     clip: clips[s.clip].id,
     start: Math.round(s.start * 1000) / 1000,
+    duration: Math.round(lengths[i] * 1000) / 1000,
+    speed: 1,
   }))
 }

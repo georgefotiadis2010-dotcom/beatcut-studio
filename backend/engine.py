@@ -351,6 +351,24 @@ def _run(
             raise RenderError(errors.read().strip()[-600:] or "FFmpeg failed.")
 
 
+def _look_filter(name: str | None) -> str | None:
+    """Approximate the studio looks so a per-clip grade survives the Mac export."""
+    return {
+        "teal": "hue=h=-12:s=1.3,eq=contrast=1.15",
+        "golden": "eq=saturation=1.2:brightness=0.04,colorbalance=rs=0.12:gs=0.04:bs=-0.08",
+        "midnight": "hue=h=8:s=0.6,eq=brightness=-0.12",
+        "matte": "eq=contrast=0.82:saturation=0.8:brightness=0.06",
+        "digicam": "eq=saturation=1.25:contrast=1.12:brightness=0.08",
+        "vhs": "eq=saturation=1.2:contrast=0.88,boxblur=1:1",
+        "dots": "hue=s=0,eq=contrast=1.45",
+        "godrays": "eq=brightness=0.1:contrast=0.92",
+        "monitor": "eq=saturation=0.85:contrast=1.15",
+        "bw": "hue=s=0,eq=contrast=1.22",
+        "film": "eq=contrast=1.06:saturation=0.94",
+        "phosphor": "hue=s=0,eq=contrast=1.38:brightness=-0.08",
+    }.get(name or "")
+
+
 def _zoom_filter(
     downbeats: list[float], trim_start: float, trim_end: float, size: tuple[int, int]
 ) -> str | None:
@@ -421,9 +439,24 @@ def render_variant(
         work = Path(temp)
 
         def cut(index: int) -> None:
-            clip, start = slices[index]
+            spec = slices[index]
+            if isinstance(spec, dict):
+                clip, start = spec["clip"], float(spec["start"])
+                speed = max(0.1, min(8.0, float(spec.get("speed") or 1)))
+                reverse = bool(spec.get("reverse"))
+                freeze = bool(spec.get("freeze"))
+                look = spec.get("filter") or options.get("video_filter")
+            else:
+                clip, start = spec
+                speed, reverse, freeze, look = 1.0, False, False, options.get("video_filter")
             path, info = sources[clip]
-            filters = [
+            needed = 0.04 if freeze else lengths[index] * speed
+            filters = []
+            if reverse and not freeze:
+                filters.append("reverse")
+            if speed != 1 and not freeze:
+                filters.append(f"setpts=PTS/{speed:.4f}")
+            filters += [
                 f"fps={FPS}",
                 f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos:out_range=tv",
                 f"crop={width}:{height}",
@@ -436,12 +469,17 @@ def render_variant(
                     "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
                     "tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv"
                 )
+            if grade := _look_filter(look):
+                filters.append(grade)
             # The same tags on every piece: FFmpeg restarts its filters, losing frames, if they change.
             filters.append("format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
+            if freeze:
+                filters += [f"loop=loop=-1:size=1:start=0", f"trim=end_frame={frames[index]}", f"setpts=N/{FPS}/TB"]
             # Looping covers clips shorter than the segment.
-            loop = ["-stream_loop", "-1"] if info["duration"] < lengths[index] + 0.1 else []
+            loop = [] if freeze else (["-stream_loop", "-1"] if info["duration"] < needed + 0.1 else [])
+            window = ["-t", f"{needed:.3f}"] if reverse and not freeze else []
             _run(
-                [*loop, "-ss", f"{start:.3f}", "-i", path.resolve(), "-map", "0:v:0", "-an",
+                [*loop, "-ss", f"{start:.3f}", *window, "-i", path.resolve(), "-map", "0:v:0", "-an",
                  "-vf", ",".join(filters), "-frames:v", frames[index],
                  "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12",
                  "-video_track_timescale", "15360", f"{index:04}.mp4"],

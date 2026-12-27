@@ -1,5 +1,6 @@
 import type captions from './captions.json'
 import { blobUrl } from './web/blobs'
+import { lazy } from './web/lazy'
 import type {
   ActiveVideoFilter,
   DotsColorMode,
@@ -76,7 +77,7 @@ export type Style = {
 export type TemplateStyle = Omit<Style, 'hook_text' | 'more_hooks' | 'ending' | 'ending_text'>
 export type Template = { id: string; name: string; style: TemplateStyle }
 
-export type WhisperModel = 'base' | 'small'
+export type WhisperModel = 'base' | 'small' | 'medium'
 
 export type Project = {
   id: string
@@ -115,14 +116,22 @@ export type Variation = {
   phosphor_mode?: PhosphorMode
   phosphor_density?: PhosphorDensity
   filter_intensity?: number
-  shots: { clip: string; start: number }[]
+  shots: {
+    clip: string
+    start: number
+    duration?: number
+    speed?: number
+    reverse?: boolean
+    freeze?: boolean
+    filter?: VideoFilter
+  }[]
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (IN_BROWSER) {
-    const { handle } = await import('./web/backend')
+    const { handle } = await lazy(() => import('./web/backend'))
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
     return handle(init?.method ?? 'GET', path, body) as Promise<T>
   }

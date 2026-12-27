@@ -37,9 +37,10 @@ class Style(BaseModel):
     bars: bool = False  # black strips, like a widescreen film
     bar_mode: Literal["cinematic", "subtle"] = "cinematic"
     video_filter: Literal[
-        "none", "dots", "godrays", "monitor", "bw", "film", "phosphor",
+        "none", "teal", "golden", "midnight", "matte", "digicam", "vhs",
+        "dots", "godrays", "monitor", "bw", "film", "phosphor",
         # legacy aliases kept for backward compatibility with older projects
-        "mono", "noir", "vhs", "warm", "cool", "dream", "fade", "punch", "sepia",
+        "mono", "noir", "warm", "cool", "dream", "fade", "punch", "sepia",
     ] = "none"
     dots_size: float = Field(0.28, ge=0.0, le=1.0)
     dots_color: Literal["white", "color"] = "white"

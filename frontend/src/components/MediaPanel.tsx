@@ -347,6 +347,11 @@ export default function MediaPanel({
                     <button
                       key={clip.id}
                       type="button"
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData('text/beatcut-clip', clip.id)
+                        event.dataTransfer.effectAllowed = 'copy'
+                      }}
                       onClick={() => onPick(clip)}
                       title={`${clip.name} · ${formatTime(clip.duration)}`}
                       className={`group relative aspect-[9/15] overflow-hidden rounded-[10px] bg-[#141416] transition-[box-shadow,opacity] duration-150 ${
@@ -410,7 +415,7 @@ export default function MediaPanel({
 
       {/* Selection hint */}
       <p className="truncate border-t border-white/[0.06] pt-2 text-center text-[9.5px] tracking-[0.04em] text-white/35">
-        Tap a clip to replace <span className="font-semibold text-white/75 tabular-nums">Shot #{selectedShotNumber}</span>
+        Tap a timeline clip to swap this one in, or drag it there. Shot #{selectedShotNumber}
       </p>
     </div>
   )

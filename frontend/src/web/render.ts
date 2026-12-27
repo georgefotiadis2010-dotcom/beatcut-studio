@@ -15,7 +15,9 @@ import {
   makeGrainCanvas,
   resolveVideoFilter,
 } from './filters'
+import { lazy } from './lazy'
 import { endingStart, FPS, toFrames } from './plan'
+import { shotDurations, sourceTime } from '../shots'
 import type { Recipe } from './store'
 
 export class Cancelled extends Error {}
@@ -47,9 +49,16 @@ async function cutSong(song: Blob, start: number, end: number): Promise<AudioBuf
 }
 
 /** One clip's frames at the video's own frame rate, looping if the clip is too short. */
-async function* framesOf(sink: VideoSampleSink, first: number, end: number, start: number, count: number) {
+async function* framesOf(
+  sink: VideoSampleSink,
+  first: number,
+  end: number,
+  shot: Recipe['shots'][number],
+  duration: number,
+  count: number,
+) {
   const length = Math.max(1 / FPS, end - first)
-  const times = Array.from({ length: count }, (_, i) => first + ((start + i / FPS) % length) + 0.001)
+  const times = Array.from({ length: count }, (_, i) => first + sourceTime(shot, i / FPS, duration, length) + 0.001)
   yield* sink.samplesAtTimestamps(times)
 }
 
@@ -64,7 +73,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
     throw new Error("This browser can't make videos. Use an up-to-date Chrome, Edge or Safari.")
   }
   if (!(await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192_000 }))) {
-    const { registerAacEncoder } = await import('@mediabunny/aac-encoder')
+    const { registerAacEncoder } = await lazy(() => import('@mediabunny/aac-encoder'))
     registerAacEncoder()
   }
 
@@ -82,7 +91,8 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   const phosphorMode = style.phosphor_mode ?? 'dot'
   const phosphorDensity = style.phosphor_density ?? 'med'
   const filterIntensity = style.filter_intensity ?? (videoFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
-  const processor = videoFilter !== 'none' ? createFilterProcessor() : null
+  const anyShotFilter = recipe.shots.some((shot) => resolveVideoFilter(shot.filter) !== 'none')
+  const processor = videoFilter !== 'none' || anyShotFilter ? createFilterProcessor() : null
   const stagingCanvas = processor ? Object.assign(document.createElement('canvas'), { width, height }) : null
   const stagingCtx = stagingCanvas ? stagingCanvas.getContext('2d', { alpha: false })! : null
   if (stagingCtx) stagingCtx.imageSmoothingQuality = 'high'
@@ -129,12 +139,12 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   try {
     await output.start()
     await sound.add(await cutSong(song, ...trim))
-    const lengths = toFrames(plan), total = lengths.reduce((a, b) => a + b, 0)
+    const lengths = toFrames(shotDurations(recipe.shots, plan)), total = lengths.reduce((a, b) => a + b, 0)
     let frame = 0
     for (const [index, count] of lengths.entries()) {
       const shot = recipe.shots[index]
       const { sink, first, end } = await openClip(shot.clip)
-      for await (const next of framesOf(sink, first, end, shot.start, count)) {
+      for await (const next of framesOf(sink, first, end, shot, count / FPS, count)) {
         if (cancelled()) {
           next?.close()
           throw new Cancelled()
@@ -150,7 +160,8 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
             const zoom = 1 + 0.04 * pulses.reduce((sum, f) => sum + (frame >= f && frame <= f + 9 ? 1 - (frame - f) / 9 : 0), 0)
             const scale = Math.max(width / sample.displayWidth, height / sample.displayHeight) * zoom
             const w = sample.displayWidth * scale, h = sample.displayHeight * scale
-            if (processor && stagingCanvas && stagingCtx) {
+            const shotFilter = resolveVideoFilter(shot.filter ?? videoFilter)
+            if (processor && stagingCanvas && stagingCtx && shotFilter !== 'none') {
               stagingCtx.fillStyle = '#000000'
               stagingCtx.fillRect(0, 0, width, height)
               sample.draw(stagingCtx, (width - w) / 2, (height - h) / 2, w, h)
@@ -160,7 +171,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
                 width,
                 height,
                 {
-                  filter: videoFilter,
+                  filter: shotFilter,
                   dotsSize,
                   dotsColorMode,
                   monitorScheme,

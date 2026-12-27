@@ -18,7 +18,7 @@ type RawChunk = { text?: string; timestamp?: [number | null, number | null] }
 type TimedWord = { word: string; start: number; end: number }
 
 const RATE = 16000
-const WINDOW = 30 // seconds the model hears at once
+const WINDOW = 29 // 30s windows trip a Transformers.js timestamp bug
 const SILENCE_RMS = 0.008
 const MAX_SILENT_GAIN = 6
 
@@ -116,7 +116,7 @@ async function loadPipeline(
   id: number | undefined,
   forceWasm = false,
 ): Promise<{ transcriber: AutomaticSpeechRecognitionPipeline; device: Device }> {
-  const name = MODEL_IDS[model] ?? MODEL_IDS.base
+  const name = MODEL_IDS[model] ?? MODEL_IDS.small
   let device: Device = !forceWasm && (await hasWebGpu()) ? 'webgpu' : 'wasm'
   const progress_callback = (info: { status: string; progress?: number; file?: string }) => {
     if (info.status === 'progress_total') {
@@ -185,8 +185,8 @@ async function getTranscriber(
 }
 
 /**
- * Remove DC offset, apply a gentle 60 Hz high-pass filter to tame 808/sub-bass rumble
- * that swamps Whisper's mel bins, and lift very quiet tracks slightly.
+ * Remove DC offset, cut bass and air that hide the vocal, and lift quiet tracks.
+ * Whisper hears sung words more clearly once the kick and cymbals are pulled back.
  */
 function preprocessAudio(input: Float32Array): Float32Array {
   if (!input.length) return input
@@ -195,20 +195,24 @@ function preprocessAudio(input: Float32Array): Float32Array {
   mean /= input.length
 
   const out = new Float32Array(input.length)
-  // Single-pole ~60 Hz high-pass at 16 kHz.
-  const rc = 1 / (2 * Math.PI * 60)
   const dt = 1 / RATE
-  const alpha = rc / (rc + dt)
+  // ~140 Hz high-pass, then a ~4.8 kHz low-pass so the vocal band stays forward.
+  const hpRc = 1 / (2 * Math.PI * 140)
+  const hpAlpha = hpRc / (hpRc + dt)
+  const lpRc = 1 / (2 * Math.PI * 4800)
+  const lpAlpha = dt / (lpRc + dt)
   let prevX = 0
   let prevY = 0
+  let low = 0
   let peak = 0
   for (let i = 0; i < input.length; i++) {
     const x = input[i] - mean
-    const y = alpha * (prevY + x - prevX)
+    const high = hpAlpha * (prevY + x - prevX)
     prevX = x
-    prevY = y
-    out[i] = y
-    const abs = y < 0 ? -y : y
+    prevY = high
+    low += lpAlpha * (high - low)
+    out[i] = low
+    const abs = low < 0 ? -low : low
     if (abs > peak) peak = abs
   }
 

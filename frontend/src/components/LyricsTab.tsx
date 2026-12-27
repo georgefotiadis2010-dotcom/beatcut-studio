@@ -20,7 +20,8 @@ import {
   type WhisperModel,
   type Word,
 } from '../api'
-import { alignPlainLyrics, exportLrc, exportSrt, importLyrics, spreadWords } from '../lyrics'
+import { alignKnownLyrics, alignPlainLyrics, exportLrc, exportSrt, importLyrics, spreadWords } from '../lyrics'
+import WordTimeline from './WordTimeline'
 import { formatTime, type Trim } from '../trim'
 import { cancelTranscription, type BrowserWhisperModel, type LyricsProgress } from '../web/lyrics'
 
@@ -243,12 +244,13 @@ type Props = { project: Project; trim: Trim; onChange?: (lyrics: Lyrics) => void
 export default function LyricsTab({ project, trim, onChange }: Props) {
   const [lyrics, setLyrics] = useState<Lyrics | null>(project.lyrics ?? null)
   const [undoStack, setUndoStack] = useState<(Lyrics | null)[]>([])
-  const [model, setModel] = useState<BrowserWhisperModel>('base')
+  const [model, setModel] = useState<BrowserWhisperModel | 'medium'>('small')
   const [wholeSong, setWholeSong] = useState(true)
   const [openWord, setOpenWord] = useState<number | null>(null)
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteWholeSong, setPasteWholeSong] = useState(false)
+  const [timelineOpen, setTimelineOpen] = useState(false)
   const audio = useRef<HTMLAudioElement | null>(null)
   const stopTimer = useRef(0)
   const pendingMeta = useRef<(() => void) | null>(null)
@@ -440,13 +442,13 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     setError(null)
     setProgressInfo({ phase: IN_BROWSER ? 'decode' : 'transcribe', progress: 0, step: IN_BROWSER ? 'Decoding audio…' : 'Transcribing…' })
     try {
-      // Mac backend accepts only 'base' | 'small'; browser mode also supports 'tiny'.
-      const selected = (IN_BROWSER ? model : model === 'tiny' ? 'base' : model) as WhisperModel
+      const selected = (IN_BROWSER ? model : model === 'tiny' ? 'small' : model) as WhisperModel
       const next = await transcribe(project.id, selected, wholeSong)
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), lyrics])
       setLyrics(next)
       onChange?.(next)
       setOpenWord(null)
+      if (next.words.length) setTimelineOpen(true)
     } catch (e) {
       fail(e)
     } finally {
@@ -465,18 +467,58 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     }
   }
 
-  function applyPastedLyrics() {
+  async function applyPastedLyrics() {
     const start = pasteWholeSong ? 0 : trim.start
     const end = pasteWholeSong ? project.duration_sec : trim.end
-    const words = alignPlainLyrics(pasteText, start, end)
-    if (!words.length) {
+    if (!pasteText.trim()) {
       setError('Paste at least one line of lyrics first.')
       return
     }
     if (!confirmReplace()) return
-    setOpenWord(null)
-    setPasteOpen(false)
-    commitLyrics({ words, trim_start: start, trim_end: end, edited: true })
+    setBusy(true)
+    setError(null)
+    setProgressInfo({
+      phase: IN_BROWSER ? 'decode' : 'transcribe',
+      progress: 0,
+      step: IN_BROWSER ? 'Decoding audio…' : 'Listening for the pasted words…',
+    })
+    try {
+      const selected = (IN_BROWSER ? model : model === 'tiny' ? 'small' : model) as WhisperModel
+      const heard = await transcribe(project.id, selected, pasteWholeSong)
+      const length = end - start
+      const heardWords =
+        heard.trim_start === start
+          ? heard.words
+          : heard.words
+              .map((word) => ({
+                ...word,
+                start: word.start + heard.trim_start - start,
+                end: word.end + heard.trim_start - start,
+              }))
+              .filter((word) => word.end > 0 && word.start < length)
+      const words = alignKnownLyrics(heardWords, pasteText, length)
+      if (!words.length) {
+        setError('Those lyrics could not be timed to this song.')
+        return
+      }
+      setOpenWord(null)
+      setPasteOpen(false)
+      commitLyrics({ words, trim_start: start, trim_end: end, edited: true })
+      setTimelineOpen(true)
+    } catch (e) {
+      const fallback = alignPlainLyrics(pasteText, start, end)
+      if (!fallback.length) {
+        fail(e)
+        return
+      }
+      setOpenWord(null)
+      setPasteOpen(false)
+      commitLyrics({ words: fallback, trim_start: start, trim_end: end, edited: true })
+      setError('The song could not be heard clearly, so the pasted words were spread across the section. Open the timeline to place them.')
+      setTimelineOpen(true)
+    } finally {
+      setBusy(false)
+    }
   }
 
   function clearLyrics() {
@@ -524,9 +566,9 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         <select
           aria-label="Transcription quality"
           className="rounded-lg border border-white/[0.08] bg-[#0a0a0b] px-2.5 text-[11px] text-white/85 transition focus:border-white/30 focus:outline-none disabled:opacity-40"
-          value={IN_BROWSER ? model : model === 'tiny' ? 'base' : model}
+          value={IN_BROWSER ? model : model === 'tiny' ? 'small' : model}
           disabled={busy}
-          onChange={(e) => setModel(e.target.value as BrowserWhisperModel)}
+          onChange={(e) => setModel(e.target.value as BrowserWhisperModel | 'medium')}
         >
           {IN_BROWSER && (
             <option value="tiny" className="bg-[#0a0a0b] text-white">
@@ -539,6 +581,11 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
           <option value="small" className="bg-[#0a0a0b] text-white">
             Small · Accurate
           </option>
+          {!IN_BROWSER && (
+            <option value="medium" className="bg-[#0a0a0b] text-white">
+              Medium · Most accurate
+            </option>
+          )}
         </select>
       </div>
 
@@ -678,8 +725,8 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
             </div>
             <button
               type="button"
-              onClick={applyPastedLyrics}
-              disabled={!pasteText.trim()}
+              onClick={() => void applyPastedLyrics()}
+              disabled={!pasteText.trim() || busy}
               className="rounded-full bg-white px-3 py-1.5 text-[10px] font-semibold tracking-[0.12em] text-black uppercase transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Align
@@ -778,6 +825,17 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         </div>
       )}
 
+      {visible.length > 0 && lyrics && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setTimelineOpen(true)}
+          className="flex w-full items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-[10.5px] font-semibold tracking-[0.12em] text-white uppercase transition hover:border-white/25 hover:bg-white/[0.08] disabled:opacity-40"
+        >
+          Open word timeline
+        </button>
+      )}
+
       {/* Editable word list */}
       {visible.length > 0 && (
         <fieldset disabled={busy} className="space-y-1 disabled:opacity-40">
@@ -819,6 +877,17 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
               : 'Transcribe locally, import an .srt / .lrc / .vtt file, or paste plain lyrics to quick-sync.'}
           </p>
         </div>
+      )}
+      {timelineOpen && lyrics && (
+        <WordTimeline
+          projectId={project.id}
+          lyrics={lyrics}
+          onClose={() => setTimelineOpen(false)}
+          onSave={(next) => {
+            commitLyrics(next)
+            setTimelineOpen(false)
+          }}
+        />
       )}
     </div>
   )
