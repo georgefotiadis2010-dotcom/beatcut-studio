@@ -37,6 +37,7 @@ type VideoSlot = {
   el: HTMLVideoElement
   /** Latest requested seek offset while an earlier seek or load is still in flight. */
   pendingSeek: number | null
+  pendingTolerance: number
   lastSeekAt: number
   preparedFor: string | null
   playPending: boolean
@@ -45,23 +46,46 @@ type VideoSlot = {
   cleanup: () => void
 }
 
+function hasMetadata(el: HTMLVideoElement): boolean {
+  return el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 0
+}
+
+function safeClipUrl(clipId: string): string {
+  try {
+    const raw = clipUrl(clipId)
+    if (!raw) return ''
+    return new URL(raw, location.href).href
+  } catch {
+    return ''
+  }
+}
+
+function releaseCanvas(ref: React.MutableRefObject<HTMLCanvasElement | null>) {
+  if (!ref.current) return
+  ref.current.width = 0
+  ref.current.height = 0
+  ref.current = null
+}
+
 function clampVideoTime(el: HTMLVideoElement, target: number): number {
   const max = Number.isFinite(el.duration) && el.duration > 0 ? Math.max(0, el.duration - 0.05) : 9999
   return Math.max(0, Math.min(max, target))
 }
 
-function requestSeek(slot: VideoSlot, target: number, now: number, cooldownMs: number) {
+function requestSeek(slot: VideoSlot, target: number, now: number, cooldownMs: number, toleranceSec = 0.03) {
   const clamped = clampVideoTime(slot.el, target)
   if (slot.el.readyState < 1) {
     slot.pendingSeek = clamped
+    slot.pendingTolerance = toleranceSec
     return
   }
-  if (Math.abs(slot.el.currentTime - clamped) <= 0.03) {
+  if (Math.abs(slot.el.currentTime - clamped) <= toleranceSec) {
     slot.pendingSeek = null
     return
   }
   if (slot.el.seeking || now - slot.lastSeekAt < cooldownMs) {
     slot.pendingSeek = clamped
+    slot.pendingTolerance = toleranceSec
     return
   }
   slot.pendingSeek = null
@@ -70,10 +94,17 @@ function requestSeek(slot: VideoSlot, target: number, now: number, cooldownMs: n
     slot.el.currentTime = clamped
   } catch {
     slot.pendingSeek = clamped
+    slot.pendingTolerance = toleranceSec
   }
 }
 
-function createVideoSlot(id: number, clipId: string, url: string, onStateChange: () => void): VideoSlot {
+function createVideoSlot(
+  id: number,
+  clipId: string,
+  url: string,
+  onStateChange: () => void,
+  onFrameReady: () => void,
+): VideoSlot {
   const el = document.createElement('video')
   el.muted = true
   el.playsInline = true
@@ -85,6 +116,7 @@ function createVideoSlot(id: number, clipId: string, url: string, onStateChange:
     url,
     el,
     pendingSeek: null,
+    pendingTolerance: 0.03,
     lastSeekAt: -1000,
     preparedFor: null,
     playPending: false,
@@ -96,32 +128,38 @@ function createVideoSlot(id: number, clipId: string, url: string, onStateChange:
   const flushPending = () => {
     if (slot.pendingSeek === null || el.readyState < 1 || el.seeking) return
     const next = clampVideoTime(el, slot.pendingSeek)
+    const tol = slot.pendingTolerance
     slot.pendingSeek = null
-    if (Math.abs(el.currentTime - next) > 0.03) {
+    if (Math.abs(el.currentTime - next) > tol) {
       slot.lastSeekAt = performance.now()
       try {
         el.currentTime = next
       } catch {
         slot.pendingSeek = next
+        slot.pendingTolerance = tol
       }
     }
   }
 
   const onLoadedMeta = () => {
     flushPending()
+    onFrameReady()
   }
   const onLoadedData = () => {
     slot.failed = false
     if (el.videoWidth > 0 && el.videoHeight > 0) slot.decoded = true
     flushPending()
+    onFrameReady()
     onStateChange()
   }
   const onSeeked = () => {
     if (el.videoWidth > 0 && el.videoHeight > 0) slot.decoded = true
     flushPending()
+    onFrameReady()
   }
   const onError = () => {
     slot.failed = true
+    onFrameReady()
     onStateChange()
   }
 
@@ -129,11 +167,15 @@ function createVideoSlot(id: number, clipId: string, url: string, onStateChange:
   el.addEventListener('loadeddata', onLoadedData)
   el.addEventListener('seeked', onSeeked)
   el.addEventListener('error', onError)
-  el.src = url
-  try {
-    el.load()
-  } catch {
-    // browsers may ignore redundant load calls
+  if (url) {
+    el.src = url
+    try {
+      el.load()
+    } catch {
+      // browsers may ignore redundant load calls
+    }
+  } else {
+    slot.failed = true
   }
 
   slot.cleanup = () => {
@@ -160,6 +202,7 @@ type Props = {
   trim: { start: number; end: number }
   playing: boolean
   muted: boolean
+  defaultSafeZones?: boolean
   onToggleMute: () => void
   onFilterSwitch?: () => void
   time: () => number
@@ -173,6 +216,7 @@ export default function LivePreview({
   trim,
   playing,
   muted,
+  defaultSafeZones = false,
   onToggleMute,
   onFilterSwitch,
   time,
@@ -184,11 +228,15 @@ export default function LivePreview({
   const processorRef = useRef<FilterProcessor | null>(null)
   const stagingCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const lastRawFrameRef = useRef<HTMLCanvasElement | null>(null)
+  const colorSampleCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const colorStatsRef = useRef(new Map<string, ColorStats>())
   const filteredFrameRef = useRef<HTMLCanvasElement | null>(null)
   const prevFilteredRef = useRef<HTMLCanvasElement | null>(null)
   const hasRawFrameRef = useRef(false)
   const hasFilteredFrameRef = useRef(false)
+  const cutRenderedShotRef = useRef(-1)
+  const dirtyRef = useRef(true)
+  const lastRenderKeyRef = useRef('')
   const filterKeyRef = useRef<string | null>(null)
   const filterFadeRef = useRef<{ active: boolean; start: number }>({ active: false, start: 0 })
   const onFilterSwitchRef = useRef(onFilterSwitch)
@@ -196,7 +244,7 @@ export default function LivePreview({
 
   const [ready, setReady] = useState(0)
   const [note, setNote] = useState<string | null>('Preparing clips…')
-  const [showZones, setShowZones] = useState(false)
+  const [showZones, setShowZones] = useState(Boolean(defaultSafeZones))
   const cover = useRef<HTMLCanvasElement | null>(null)
 
   const effectiveShow = variation.show ?? style.show
@@ -211,7 +259,7 @@ export default function LivePreview({
   const effectivePhosphorMode = variation.phosphor_mode ?? style.phosphor_mode ?? 'dot'
   const effectivePhosphorDensity = variation.phosphor_density ?? style.phosphor_density ?? 'med'
   const rawIntensity = variation.filter_intensity ?? style.filter_intensity
-  const filterIntensity = rawIntensity ?? (effectiveFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
+  const effectiveSeamlessLoop = Boolean(style.seamless_loop)
   const effectiveInvert = variation.invert ?? style.invert ?? false
   const effectiveColor = variation.color ?? style.text_color ?? '#ffffff'
   const lookId = resolveLook(variation.look)
@@ -259,10 +307,10 @@ export default function LivePreview({
   const lengths = useMemo(() => shotDurations(variation.shots, beatLengths), [variation.shots, beatLengths])
   const effectiveTransition = style.transition ?? 'none'
   const effectiveColorMatch = Boolean(style.auto_color_match)
-  // Drop shot used for the 0.5x -> 1x speed ramp (mirrors export in web/render.ts)
+  // Drop shot used for the 0.5x -> 1x speed ramp (exact toFrames match with web/render.ts)
   const dropShot = useMemo(() => {
     if (!style.speed_ramp || lengths.length < 2) return -1
-    const frames = lengths.map((l) => Math.round(l * FPS))
+    const frames = toFrames(lengths)
     const target = project.downbeats.find((t) => t >= trim.start + (trim.end - trim.start) * 0.15 && t < trim.end)
     let drop = -1
     if (target !== undefined) {
@@ -335,11 +383,16 @@ export default function LivePreview({
     // Prune unused clip slots (keep up to 2 per clip in needed set)
     const kept: VideoSlot[] = []
     const counts = new Map<string, number>()
+    const markDirty = () => {
+      dirtyRef.current = true
+    }
+    colorStatsRef.current.clear()
+    cutRenderedShotRef.current = -1
     for (const s of slotsRef.current) {
-      const url = new URL(clipUrl(s.clipId), location.href).href
+      const url = safeClipUrl(s.clipId)
       const maxSlots = needDouble.has(s.clipId) ? 2 : 1
       const c = counts.get(s.clipId) ?? 0
-      if (needed.has(s.clipId) && s.url === url && c < maxSlots) {
+      if (url && needed.has(s.clipId) && s.url === url && c < maxSlots) {
         kept.push(s)
         counts.set(s.clipId, c + 1)
       } else {
@@ -348,10 +401,10 @@ export default function LivePreview({
     }
 
     for (const id of needed) {
-      const url = new URL(clipUrl(id), location.href).href
+      const url = safeClipUrl(id)
       const targetCount = needDouble.has(id) ? 2 : 1
       while ((counts.get(id) ?? 0) < targetCount) {
-        kept.push(createVideoSlot(nextSlotIdRef.current++, id, url, updateStatus))
+        kept.push(createVideoSlot(nextSlotIdRef.current++, id, url, updateStatus, markDirty))
         counts.set(id, (counts.get(id) ?? 0) + 1)
       }
     }
@@ -359,6 +412,7 @@ export default function LivePreview({
     slotsRef.current = kept
     // Reset preparation tags so upcoming shots pre-seek to their new start offsets
     for (const s of kept) s.preparedFor = null
+    dirtyRef.current = true
     updateStatus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shotKey])
@@ -399,10 +453,12 @@ export default function LivePreview({
       slotsRef.current = []
       processorRef.current?.dispose()
       processorRef.current = null
-      stagingCanvasRef.current = null
-      lastRawFrameRef.current = null
-      filteredFrameRef.current = null
-      prevFilteredRef.current = null
+      releaseCanvas(stagingCanvasRef)
+      releaseCanvas(lastRawFrameRef)
+      releaseCanvas(colorSampleCanvasRef)
+      releaseCanvas(filteredFrameRef)
+      releaseCanvas(prevFilteredRef)
+      releaseCanvas(grainRef)
     }
   }, [])
 
@@ -470,9 +526,14 @@ export default function LivePreview({
 
     let frame = 0
     const startWall = performance.now()
+    dirtyRef.current = true
+    let prevActiveShot = -1
+    const lastShotIdx = variation.shots.length - 1
+    const frame0Zoom = 1 + 0.04 * pulses.reduce((sum, f) => sum + (0 >= f && 0 <= f + 9 ? 1 - (0 - f) / 9 : 0), 0)
+    const effectiveDropShot = effectiveSeamlessLoop && dropShot === lastShotIdx ? -1 : dropShot
     /** Extra seconds to add to `local` so the drop shot plays 0.5x -> 1x like the export. */
     const rampOffset = (local: number, shotIndex: number) => {
-      if (shotIndex !== dropShot) return 0
+      if (shotIndex !== effectiveDropShot) return 0
       const count = Math.max(1, Math.round((lengths[shotIndex] ?? 1) * FPS))
       const ramp = Math.max(1, count * 0.45)
       const i = Math.max(0, local * FPS)
@@ -481,7 +542,7 @@ export default function LivePreview({
       return off / FPS - local
     }
     const rampRate = (local: number, shotIndex: number) => {
-      if (shotIndex !== dropShot) return 1
+      if (shotIndex !== effectiveDropShot) return 1
       const count = Math.max(1, Math.round((lengths[shotIndex] ?? 1) * FPS))
       const p = Math.min(1, Math.max(0, local * FPS) / Math.max(1, count * 0.45))
       return 0.5 + 0.5 * (1 - (1 - p) ** 2)
@@ -497,8 +558,18 @@ export default function LivePreview({
         shot++
       }
       const local = t - at
-      const pick = variation.shots[shot]
-      const activeSlot = findSlot(shot)
+      const showingCover = Boolean(cover.current && ending !== null && t >= ending - 0.5 / FPS)
+      const isSeamlessLastFrame =
+        effectiveSeamlessLoop &&
+        !showingCover &&
+        variation.shots.length >= 2 &&
+        shot === lastShotIdx &&
+        t >= Math.max(0, duration - 1.5 / FPS)
+      const effectiveShotIdx = isSeamlessLastFrame ? 0 : shot
+      const shotJustChanged = prevActiveShot !== effectiveShotIdx
+      prevActiveShot = effectiveShotIdx
+      const pick = variation.shots[effectiveShotIdx]
+      const activeSlot = findSlot(effectiveShotIdx)
       const nextShot = variation.shots.length > 1 ? (shot + 1) % variation.shots.length : -1
       const next2Shot =
         variation.shots.length > 2 && (lengths[nextShot] ?? 1) < 0.85 ? (shot + 2) % variation.shots.length : -1
@@ -513,29 +584,89 @@ export default function LivePreview({
         }
       }
 
-      // Proactively pre-seek upcoming shot(s) so beat cuts swap cleanly with zero stall or black flash
-      if (nextSlot && nextSlot !== activeSlot && variation.shots[nextShot]) {
+      // Proactively pre-seek upcoming shot(s) only after metadata loads (avoids locking preparedFor to bogus duration=1)
+      if (nextSlot && nextSlot !== activeSlot && variation.shots[nextShot] && hasMetadata(nextSlot.el)) {
         const nextPick = variation.shots[nextShot]
-        const nextDuration = Number.isFinite(nextSlot.el.duration) && nextSlot.el.duration > 0 ? nextSlot.el.duration : 1
-        const nextWant = sourceTime(nextPick, 0, lengths[nextShot] ?? 1, nextDuration)
+        const nextWant = sourceTime(nextPick, 0, lengths[nextShot] ?? 1, nextSlot.el.duration)
         const tag = `${nextShot}:${nextWant.toFixed(3)}`
         if (nextSlot.preparedFor !== tag) {
           nextSlot.preparedFor = tag
-          requestSeek(nextSlot, nextWant, now, 80)
+          requestSeek(nextSlot, nextWant, now, 80, 0.03)
         }
       }
-      if (next2Slot && next2Slot !== activeSlot && next2Slot !== nextSlot && variation.shots[next2Shot]) {
+      if (
+        next2Slot &&
+        next2Slot !== activeSlot &&
+        next2Slot !== nextSlot &&
+        variation.shots[next2Shot] &&
+        hasMetadata(next2Slot.el)
+      ) {
         const next2Pick = variation.shots[next2Shot]
-        const next2Duration = Number.isFinite(next2Slot.el.duration) && next2Slot.el.duration > 0 ? next2Slot.el.duration : 1
-        const next2Want = sourceTime(next2Pick, 0, lengths[next2Shot] ?? 1, next2Duration)
+        const next2Want = sourceTime(next2Pick, 0, lengths[next2Shot] ?? 1, next2Slot.el.duration)
         const tag = `${next2Shot}:${next2Want.toFixed(3)}`
         if (next2Slot.preparedFor !== tag) {
           next2Slot.preparedFor = tag
-          requestSeek(next2Slot, next2Want, now, 120)
+          requestSeek(next2Slot, next2Want, now, 120, 0.03)
         }
       }
 
-      const showingCover = Boolean(cover.current && ending !== null && t >= ending)
+      const barAnimating = barAnimRef.current.from !== barAnimRef.current.to
+      const fadeActive = filterFadeRef.current.active
+      const shotFilter = resolveVideoFilter(pick?.filter ?? effectiveFilter)
+      const shotIntensity = rawIntensity ?? (shotFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
+      const renderKey = `${t.toFixed(4)}|${effectiveShotIdx}|${isSeamlessLastFrame ? 1 : 0}|${shotFilter}|${shotIntensity.toFixed(3)}|${showingCover ? 1 : 0}|${effectiveBarShare.toFixed(4)}`
+
+      // Manage active video play/pause/seek before idle early-out so scrubbing always settles
+      if (!showingCover && activeSlot && pick) {
+        const clipDuration = hasMetadata(activeSlot.el) ? activeSlot.el.duration : 1
+        const want = isSeamlessLastFrame
+          ? clampVideoTime(activeSlot.el, Math.max(0, pick.start))
+          : clampVideoTime(
+              activeSlot.el,
+              sourceTime(pick, local + rampOffset(local, shot), lengths[shot] ?? 1, clipDuration),
+            )
+        const speed = shotSpeed(pick)
+        activeSlot.preparedFor = null
+        const wantRate = isSeamlessLastFrame || pick.freeze || pick.reverse ? 1 : speed * rampRate(local, shot)
+        if (Math.abs(activeSlot.el.playbackRate - wantRate) > 0.01) activeSlot.el.playbackRate = wantRate
+
+        if (isSeamlessLastFrame) {
+          if (!activeSlot.el.paused) {
+            activeSlot.el.pause()
+            activeSlot.playPending = false
+          }
+          requestSeek(activeSlot, want, now, 25, 0.02)
+        } else if (playing && !pick.freeze && !pick.reverse) {
+          // Snap tight only on shot cuts; relax drift tolerance while playing so playbackRate runs smoothly without H.264 seek thrash
+          if (shotJustChanged) requestSeek(activeSlot, want, now, 35, 0.05)
+          else requestSeek(activeSlot, want, now, 260, 0.16)
+          if (!activeSlot.el.seeking && activeSlot.el.paused && !activeSlot.playPending && activeSlot.el.readyState >= 2) {
+            activeSlot.playPending = true
+            void activeSlot.el
+              .play()
+              .catch(() => {})
+              .finally(() => {
+                activeSlot.playPending = false
+              })
+          }
+        } else {
+          if (!activeSlot.el.paused) {
+            activeSlot.el.pause()
+            activeSlot.playPending = false
+          }
+          requestSeek(activeSlot, want, now, 35, 0.03)
+        }
+      }
+
+      // Skip redundant 1080×1920 WebGL2 + Canvas2D pass while paused and idle
+      const slotSettled = !activeSlot || (!activeSlot.el.seeking && activeSlot.pendingSeek === null)
+      if (!playing && !dirtyRef.current && !barAnimating && !fadeActive && !usingSample && slotSettled && lastRenderKeyRef.current === renderKey) {
+        frame = requestAnimationFrame(tick)
+        return
+      }
+      dirtyRef.current = false
+      lastRenderKeyRef.current = renderKey
+
       if (showingCover) {
         ctx.drawImage(cover.current!, 0, 0, WIDTH, HEIGHT)
       } else {
@@ -543,37 +674,6 @@ export default function LivePreview({
         const filteredCanvas = ensureCanvas(filteredFrameRef)
 
         if (activeSlot && pick) {
-          const clipDuration = Number.isFinite(activeSlot.el.duration) && activeSlot.el.duration > 0 ? activeSlot.el.duration : 1
-          const want = clampVideoTime(
-            activeSlot.el,
-            sourceTime(pick, local + rampOffset(local, shot), lengths[shot] ?? 1, clipDuration),
-          )
-          const speed = shotSpeed(pick)
-          const scrub = Boolean(pick.freeze || pick.reverse || speed !== 1)
-          // Clear preparedFor so if this slot is later reused for a different offset it re-prepares cleanly
-          activeSlot.preparedFor = null
-          const wantRate = pick.freeze || pick.reverse ? 1 : speed * rampRate(local, shot)
-          if (Math.abs(activeSlot.el.playbackRate - wantRate) > 0.01) activeSlot.el.playbackRate = wantRate
-
-          if (playing && !pick.freeze && !pick.reverse) {
-            requestSeek(activeSlot, want, now, scrub ? 80 : 280)
-            if (!activeSlot.el.seeking && activeSlot.el.paused && !activeSlot.playPending && activeSlot.el.readyState >= 2) {
-              activeSlot.playPending = true
-              void activeSlot.el
-                .play()
-                .catch(() => {})
-                .finally(() => {
-                  activeSlot.playPending = false
-                })
-            }
-          } else {
-            if (!activeSlot.el.paused) {
-              activeSlot.el.pause()
-              activeSlot.playPending = false
-            }
-            requestSeek(activeSlot, want, now, 45)
-          }
-
           const readyFrame =
             activeSlot.el.readyState >= 2 &&
             activeSlot.el.videoWidth > 0 &&
@@ -583,7 +683,9 @@ export default function LivePreview({
           if (readyFrame) {
             const rctx = rawCanvas.getContext('2d', { alpha: false })!
             const n = Math.round(t * FPS)
-            const zoom = 1 + 0.04 * pulses.reduce((sum, f) => sum + (n >= f && n <= f + 9 ? 1 - (n - f) / 9 : 0), 0)
+            const zoom = isSeamlessLastFrame
+              ? frame0Zoom
+              : 1 + 0.04 * pulses.reduce((sum, f) => sum + (n >= f && n <= f + 9 ? 1 - (n - f) / 9 : 0), 0)
             const scale = Math.max(WIDTH / activeSlot.el.videoWidth, HEIGHT / activeSlot.el.videoHeight) * zoom
             const w = activeSlot.el.videoWidth * scale
             const h = activeSlot.el.videoHeight * scale
@@ -592,22 +694,31 @@ export default function LivePreview({
             rctx.fillRect(0, 0, WIDTH, HEIGHT)
             rctx.drawImage(activeSlot.el, (WIDTH - w) * panX, (HEIGHT - h) / 2, w, h)
             hasRawFrameRef.current = true
+            cutRenderedShotRef.current = shot
           }
         }
 
         // Render filtered video layer to filteredCanvas (holding last good raw frame during seeks = zero black flash)
         const fctx = filteredCanvas.getContext('2d', { alpha: false })!
         if (hasRawFrameRef.current) {
-          const shotFilter = resolveVideoFilter(variation.shots[shot]?.filter ?? effectiveFilter)
           if (shotFilter !== 'none' || effectiveColorMatch) {
             const sc = ensureCanvas(stagingCanvasRef)
             const sctx = sc.getContext('2d', { alpha: false })!
             sctx.drawImage(rawCanvas, 0, 0)
-            if (effectiveColorMatch && activeSlot) {
-              let stats = colorStatsRef.current.get(activeSlot.clipId)
+            if (effectiveColorMatch && activeSlot && pick && activeSlot.el.readyState >= 2 && activeSlot.el.videoWidth > 0) {
+              const colorKey = `${activeSlot.clipId}:${Math.round(pick.start * 10)}`
+              let stats = colorStatsRef.current.get(colorKey)
               if (!stats) {
-                stats = computeColorStats(sc)
-                colorStatsRef.current.set(activeSlot.clipId, stats)
+                // Sample raw un-zoomed frame to match web/render.ts and avoid flash/zoom poisoning
+                if (!colorSampleCanvasRef.current) {
+                  colorSampleCanvasRef.current = Object.assign(document.createElement('canvas'), { width: 32, height: 32 })
+                }
+                const cctx = colorSampleCanvasRef.current.getContext('2d', { alpha: false })!
+                cctx.fillStyle = '#000000'
+                cctx.fillRect(0, 0, 32, 32)
+                cctx.drawImage(activeSlot.el, 0, 0, 32, 32)
+                stats = computeColorStats(colorSampleCanvasRef.current)
+                colorStatsRef.current.set(colorKey, stats)
               }
               applyColorMatch(sctx, WIDTH, HEIGHT, stats)
             }
@@ -628,9 +739,9 @@ export default function LivePreview({
                   phosphorScheme: effectivePhosphor,
                   phosphorMode: effectivePhosphorMode,
                   phosphorDensity: effectivePhosphorDensity,
-                  intensity: filterIntensity,
+                  intensity: shotIntensity,
                 },
-                t,
+                isSeamlessLastFrame ? 0 : t,
               )
             }
           } else {
@@ -658,8 +769,8 @@ export default function LivePreview({
           ctx.drawImage(filteredCanvas, 0, 0)
         }
 
-        // Beat-synced cut transition on each shot onset (matches export: 0.14s envelope)
-        if (effectiveTransition !== 'none' && shot > 0) {
+        // Beat-synced cut transition on each shot onset — skip on seamless loop final frame so seam matches frame 0 exactly
+        if (effectiveTransition !== 'none' && shot > 0 && cutRenderedShotRef.current === shot && !isSeamlessLastFrame) {
           drawTransition(ctx, WIDTH, HEIGHT, effectiveTransition, local, 0.14)
         }
 
@@ -719,7 +830,8 @@ export default function LivePreview({
     effectivePhosphor,
     effectivePhosphorMode,
     effectivePhosphorDensity,
-    filterIntensity,
+    rawIntensity,
+    effectiveSeamlessLoop,
     effectiveShow,
     effectiveTransition,
     effectiveColorMatch,
@@ -737,7 +849,7 @@ export default function LivePreview({
           onClick={() => setShowZones((on) => !on)}
           aria-label="Toggle TikTok/Reels safe zones"
           aria-pressed={showZones}
-          title="Safe zones"
+          title={showZones ? 'Hide TikTok/Reels safe zones' : 'Show TikTok/Reels safe zones'}
           className={`inline-flex size-8 items-center justify-center rounded-full border backdrop-blur-md transition active:scale-90 ${
             showZones
               ? 'border-white bg-white text-black'
@@ -749,7 +861,8 @@ export default function LivePreview({
         <button
           type="button"
           onClick={onToggleMute}
-          aria-label={muted ? 'Unmute' : 'Mute'}
+          aria-label={muted ? 'Unmute preview audio' : 'Mute preview audio'}
+          title={muted ? 'Unmute (M)' : 'Mute (M)'}
           aria-pressed={!muted}
           className={`inline-flex size-8 items-center justify-center rounded-full border backdrop-blur-md transition active:scale-90 ${
             muted
@@ -762,10 +875,28 @@ export default function LivePreview({
       </div>
 
       {showZones && (
-        <div className="pointer-events-none absolute inset-0 z-[4]" aria-hidden>
-          <div className="absolute inset-x-0 top-0 h-[7%] border-b border-red-400/50 bg-red-500/20" />
-          <div className="absolute inset-x-0 bottom-0 h-[20%] border-t border-red-400/50 bg-red-500/20" />
-          <div className="absolute top-[40%] right-0 bottom-[20%] w-[11%] border-l border-red-400/50 bg-red-500/20" />
+        <div className="pointer-events-none absolute inset-0 z-[4] overflow-hidden" aria-hidden>
+          {/* Subtle center composition crosshairs */}
+          <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 border-l border-dashed border-white/15" />
+          <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 border-t border-dashed border-white/15" />
+          {/* Top UI (status / sound pill) */}
+          <div className="absolute inset-x-0 top-0 flex h-[7%] items-end justify-center border-b border-dashed border-white/45 bg-black/25 pb-1">
+            <span className="rounded bg-black/60 px-1.5 py-0.5 text-[7px] font-semibold tracking-[0.18em] text-white/75 uppercase">
+              Top UI
+            </span>
+          </div>
+          {/* Right actions rail (like / comment / share) */}
+          <div className="absolute top-[40%] right-0 bottom-[20%] flex w-[13%] items-center justify-center border-l border-dashed border-white/45 bg-black/25">
+            <span className="-rotate-90 whitespace-nowrap rounded bg-black/60 px-1 py-0.5 text-[7px] font-semibold tracking-[0.16em] text-white/75 uppercase">
+              Actions
+            </span>
+          </div>
+          {/* Bottom caption / CTA area */}
+          <div className="absolute inset-x-0 bottom-0 flex h-[20%] items-start justify-center border-t border-dashed border-white/45 bg-black/25 pt-1.5">
+            <span className="rounded bg-black/60 px-1.5 py-0.5 text-[7px] font-semibold tracking-[0.18em] text-white/75 uppercase">
+              Caption / CTA
+            </span>
+          </div>
         </div>
       )}
 
