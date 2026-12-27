@@ -14,7 +14,7 @@ import numpy as np
 import config
 import store
 
-VIDEO_EXTENSIONS = {".mp4", ".mov"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 DEFAULT_TAG = "my-footage"
 HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}  # HLG (iPhone) and PQ
 
@@ -123,38 +123,96 @@ def make_thumbnail(path: Path, clip_id: str, duration: float) -> None:
         raise ClipError("No frames could be read from this video.")
 
 
-# Where each color family ends, in degrees around the color wheel.
+# Viryl's exact 9-color wheel order and hue boundaries (in degrees).
+COLOR_ORDER = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "mono"]
 HUES = [(16, "red"), (42, "orange"), (68, "yellow"), (160, "green"), (195, "teal"),
-        (255, "blue"), (290, "purple"), (342, "pink"), (361, "red")]
+        (250, "blue"), (295, "purple"), (342, "pink"), (361, "red")]
+MONO_CHROMA_THRESHOLD = 0.07
 
 
-def main_color(clip_id: str) -> str:
-    """The color family that stands out most in the clip's thumbnail."""
+def _srgb_to_linear(rgb: np.ndarray) -> np.ndarray:
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+
+
+def _circular_mean_hue(hues_deg: np.ndarray, weights: np.ndarray) -> float:
+    total = float(weights.sum())
+    if total <= 0:
+        return 0.0
+    rad = np.deg2rad(hues_deg)
+    sin_sum = float((np.sin(rad) * weights).sum())
+    cos_sum = float((np.cos(rad) * weights).sum())
+    return float((np.rad2deg(np.arctan2(sin_sum, cos_sum)) + 360.0) % 360.0)
+
+
+def color_profile(clip_id: str) -> dict:
+    """Dominant Viryl color family, chroma-weighted hue, mean chroma, luminance, and weights."""
     result = subprocess.run(
         ["ffmpeg", "-v", "error", "-nostdin", "-i", str(thumb_path(clip_id)),
          "-vf", "scale=48:48", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
         capture_output=True,
     )
-    pixels = np.frombuffer(result.stdout, np.uint8).reshape(-1, 3) / 255
+    pixels = np.frombuffer(result.stdout, np.uint8).reshape(-1, 3) / 255.0
     if not len(pixels):
-        return "mono"
+        return {"color": "mono", "hue": 0.0, "chroma": 0.0, "luminance": 0.0, "colors": {"mono": 1.0}}
+    linear = _srgb_to_linear(pixels)
+    luminance = float((0.2126 * linear[:, 0] + 0.7152 * linear[:, 1] + 0.0722 * linear[:, 2]).mean())
     high, low = pixels.max(1), pixels.min(1)
     chroma = high - low
-    if chroma.mean() < 0.07:
-        return "mono"
+    mean_chroma = float(chroma.mean())
+    mono_share = float((chroma < MONO_CHROMA_THRESHOLD).mean())
+    if mean_chroma < MONO_CHROMA_THRESHOLD:
+        return {
+            "color": "mono",
+            "hue": 0.0,
+            "chroma": round(mean_chroma, 3),
+            "luminance": round(luminance, 3),
+            "colors": {"mono": round(max(mono_share, 0.5), 3)},
+        }
     r, g, b = pixels.T
-    safe = np.where(chroma == 0, 1, chroma)
+    safe = np.where(chroma == 0, 1.0, chroma)
     hue = np.select(
         [high == r, high == g], [((g - b) / safe) % 6, (b - r) / safe + 2], (r - g) / safe + 4
-    ) * 60
-    # Vivid pixels count for more than dull ones.
+    ) * 60.0
+    # Vivid pixels count for more than dull ones (matches Viryl's 9-color wheel weighting).
     totals: dict[str, float] = {}
+    masks: dict[str, np.ndarray] = {}
     start = 0
     for end, name in HUES:
-        inside = (hue >= start) & (hue < end)
-        totals[name] = totals.get(name, 0) + float(chroma[inside].sum())
+        inside = (hue >= start) & (hue < end) & (chroma > 0)
+        totals[name] = totals.get(name, 0.0) + float(chroma[inside].sum())
+        masks[name] = (masks[name] | inside) if name in masks else inside
         start = end
-    return max(totals, key=totals.get)
+    total_chroma = sum(totals.values())
+    if total_chroma <= 0:
+        return {
+            "color": "mono",
+            "hue": 0.0,
+            "chroma": round(mean_chroma, 3),
+            "luminance": round(luminance, 3),
+            "colors": {"mono": 1.0},
+        }
+    winner = max(totals, key=totals.get)
+    win_mask = masks[winner]
+    dom_hue = _circular_mean_hue(hue[win_mask], chroma[win_mask])
+    colors = {
+        name: round(score / total_chroma, 3)
+        for name, score in totals.items()
+        if score / total_chroma >= 0.02
+    }
+    if mono_share >= 0.2:
+        colors["mono"] = round(mono_share, 3)
+    return {
+        "color": winner,
+        "hue": round(dom_hue, 1),
+        "chroma": round(mean_chroma, 3),
+        "luminance": round(luminance, 3),
+        "colors": colors,
+    }
+
+
+def main_color(clip_id: str) -> str:
+    """The color family that stands out most in the clip's thumbnail."""
+    return color_profile(clip_id)["color"]
 
 
 def add_clip(clip_id: str, path: Path, name: str, tag: str, source: str) -> dict:
@@ -167,7 +225,7 @@ def add_clip(clip_id: str, path: Path, name: str, tag: str, source: str) -> dict
         "pack_tag": clean_tag(tag),
         "source": source,
         "added_at": datetime.now(timezone.utc).isoformat(),
-        "color": main_color(clip_id),
+        **color_profile(clip_id),
         **details,
     }
     store.save_clip(clip)
@@ -188,8 +246,8 @@ def list_clips() -> list[dict]:
         for file, clip in known.items():
             if not clip_path(clip).is_file():
                 remove_clip(clip)
-            elif "color" not in clip:  # added before clips had colors
-                store.save_clip({**clip, "color": main_color(clip["id"])})
+            elif ("color" not in clip or "hue" not in clip) and thumb_path(clip["id"]).is_file():
+                store.save_clip({**clip, **color_profile(clip["id"])})
         for path in sorted(config.PACKS_DIR.glob("*/*")):
             file = str(path.relative_to(config.WORKSPACE_DIR))
             if (

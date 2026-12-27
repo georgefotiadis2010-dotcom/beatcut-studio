@@ -25,6 +25,7 @@ const DEFAULT_STYLE: Style = {
   phosphor_mode: 'dot', phosphor_density: 'med', filter_intensity: 1,
   grain: 0, vignette: false,
   ending: false, ending_text: '', ending_seconds: 3, variant_count: 3,
+  seamless_loop: false, transition: 'none', speed_ramp: false, auto_color_match: false,
 }
 
 const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
@@ -238,7 +239,7 @@ async function addClips(files: File[], tag: string) {
   const clips: Clip[] = [], errors: { name: string; detail: string }[] = []
   for (const file of files) {
     try {
-      if (!['.mp4', '.mov'].includes(extension(file.name))) throw new Error('Only .mp4 and .mov files work here.')
+      if (!['.mp4', '.mov', '.webm'].includes(extension(file.name))) throw new Error('Only .mp4, .mov or .webm files work here.')
       clips.push(await addClip(file, file.name, tag))
     } catch (e) {
       errors.push({ name: file.name, detail: e instanceof Error ? e.message : String(e) })
@@ -375,6 +376,56 @@ async function swap(id: string, number: number, shot: number, clipId: string) {
   const room = Math.max(0, clip.duration - video.recipe.plan[shot] * speed - 0.1)
   const shots = video.recipe.shots.with(shot, { ...previous, clip: clipId, start: round(Math.random() * room) })
   return launch(await requireProject(id), new Map([[number, { ...video.recipe, shots }]]))
+}
+
+export type BatchProgress = {
+  projectId: string
+  index: number
+  total: number
+  status: RenderStatus
+}
+
+export type BatchResult = {
+  completed: string[]
+  failed: { projectId: string; error: string }[]
+  cancelled: boolean
+}
+
+/** Queue multiple projects sequentially through the browser render engine (Multi-Song Album Batch Mode). */
+export async function startBatchRender(
+  projectIds: string[],
+  draft: boolean,
+  onProjectProgress?: (info: BatchProgress) => void,
+): Promise<BatchResult> {
+  const ids = [...new Set(projectIds.filter(Boolean))]
+  const completed: string[] = []
+  const failed: { projectId: string; error: string }[] = []
+  let cancelled = false
+
+  for (let index = 0; index < ids.length; index++) {
+    const projectId = ids[index]
+    try {
+      let current = await start(projectId, draft)
+      onProjectProgress?.({ projectId, index, total: ids.length, status: current })
+      while (current.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        current = await status(projectId)
+        onProjectProgress?.({ projectId, index, total: ids.length, status: current })
+      }
+      if (current.state === 'done') {
+        completed.push(projectId)
+      } else if (current.state === 'cancelled') {
+        cancelled = true
+        break
+      } else {
+        failed.push({ projectId, error: current.error ?? 'Render failed.' })
+      }
+    } catch (e) {
+      failed.push({ projectId, error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  return { completed, failed, cancelled }
 }
 
 async function launch(project: StoredProject, tasks: Map<number, Recipe>, note: string | null = null, replaceAll = false) {

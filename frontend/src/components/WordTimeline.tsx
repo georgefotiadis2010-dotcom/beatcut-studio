@@ -1,519 +1,981 @@
-import { Pause, Play, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { CircleAlert, Hand, Minus, Pause, Play, Plus, RemoveFormatting, Undo2, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { audioUrl, type Lyrics, type Word } from '../api'
+import type { Lyrics, Word } from '../api'
+import { formatTime, type Trim } from '../trim'
 import {
-  applyLyricCase,
-  censorLyricWords,
-  groupLyricPhrases,
-  spreadWords,
-  stripLyricPunctuation,
-} from '../lyrics'
-import { formatTime } from '../trim'
+  addWord, censor, copyWords, dragWord, mapText, pasteWords, recase, retext, settle, splitWord, stripPunctuation,
+  tapWord, withIds, withoutIds, type DragEdge, type TimedWord,
+} from '../wordEdits'
+import { WordPlayer } from '../wordPlayer'
 
-const MIN_WORD = 0.05
-const PHRASE_COLORS = ['#8aa4c8', '#c4a574', '#7eae8a', '#b58aa8', '#7aa8b0', '#c4927a']
+/** Six quiet colors, taken in turn, so neighbouring words are easy to tell apart. */
+const TONES = [
+  { background: '#333641', borderColor: '#666d89' },
+  { background: '#332e3b', borderColor: '#6b5f80' },
+  { background: '#313833', borderColor: '#5f7064' },
+  { background: '#403931', borderColor: '#857260' },
+  { background: '#3f3234', borderColor: '#816369' },
+  { background: '#313a3e', borderColor: '#5d727d' },
+]
+const MIN_SCALE = 60
+const MAX_SCALE = 560
+const DEFAULT_SCALE = 137 // pixels per second
+const DRAG_SLOP = 3
+const NUDGE = 0.02
+const NUDGE_FAST = 0.1
+const MAX_UNDO = 100
+/** Below this the finder was mostly guessing, so the word is marked for a check. */
+const UNSURE = 0.5
+const RATES = [1, 0.75, 0.5]
 
 type Props = {
-  projectId: string
+  buffer: AudioBuffer | null
   lyrics: Lyrics
+  /** The part of the song in use, in song seconds. */
+  range: Trim
+  /** Index of a word to open on. */
+  openAt?: number | null
   onSave: (lyrics: Lyrics) => void
   onClose: () => void
 }
 
-const round = (n: number) => Math.round(n * 1000) / 1000
+type Tap = { index: number; before: TimedWord[] }
+type Drag = { id: number; edge: DragEdge; x: number; before: TimedWord[]; moved: boolean; held: boolean }
 
-function clampWords(words: Word[], length: number): Word[] {
-  const next = words
-    .map((word) => ({
-      word: word.word.trim(),
-      start: Math.max(0, word.start),
-      end: Math.min(length, Math.max(word.end, word.start + MIN_WORD)),
-    }))
-    .filter((word) => word.word && word.start < length)
-    .sort((a, b) => a.start - b.start)
-  for (let i = 1; i < next.length; i++) {
-    if (next[i].start < next[i - 1].end) next[i - 1].end = Math.max(next[i - 1].start + MIN_WORD, next[i].start)
-    if (next[i].end <= next[i].start) next[i].end = Math.min(length, next[i].start + MIN_WORD)
+const isUnsure = (word: Word) => word.confidence !== undefined && word.confidence < UNSURE
+
+/** The word being sung at a time, or the last one if it only just ended. */
+function wordAt(words: TimedWord[], time: number): TimedWord | null {
+  let low = 0
+  let high = words.length - 1
+  let found = -1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    if (words[middle].start <= time + 0.001) {
+      found = middle
+      low = middle + 1
+    } else high = middle - 1
   }
-  return next.map((word) => ({ ...word, start: round(word.start), end: round(word.end) }))
+  const word = words[found]
+  return word && time < word.end + 0.6 ? word : null
 }
 
-export default function WordTimeline({ projectId, lyrics, onSave, onClose }: Props) {
+const Chip = memo(function Chip({ word, tone, on }: { word: TimedWord; tone: number; on: boolean }) {
+  const unsure = isUnsure(word)
+  return (
+    <button
+      type="button"
+      data-id={word.id}
+      tabIndex={on ? 0 : -1}
+      aria-pressed={on}
+      title={unsure ? 'Not sure about this one. Worth a listen.' : undefined}
+      style={on ? undefined : TONES[tone]}
+      className={`h-[29px] max-w-full truncate rounded-[9px] border px-2.5 text-[14px] leading-none outline-none select-none ${
+        on
+          ? 'relative z-10 scale-105 border-white bg-[#262626] font-semibold text-white ring-1 ring-white'
+          : 'text-[#dcdce0] hover:brightness-125'
+      } ${unsure ? 'underline decoration-[#ffc857] decoration-dotted decoration-2 underline-offset-4' : ''}`}
+    >
+      {word.word}
+    </button>
+  )
+})
+
+/** The strip you drag to change where a word starts or ends, with a small mark on hover. */
+const GRIP =
+  'absolute inset-y-0 cursor-ew-resize after:pointer-events-none after:absolute after:inset-x-0 after:top-1/2 after:mx-auto after:h-4 after:w-0.5 after:-translate-y-1/2 after:rounded-full after:bg-white/70 after:opacity-0 group-hover/block:after:opacity-100'
+
+const Block = memo(function Block({
+  word, tone, on, left, width,
+}: { word: TimedWord; tone: number; on: boolean; left: number; width: number }) {
+  // Handles stay outside the middle, so even a very short word can still be picked up and moved.
+  const grip = Math.max(4, Math.min(10, width * 0.25))
+  return (
+    <div
+      data-id={word.id}
+      style={{ ...(on ? undefined : TONES[tone]), left, width: Math.max(3, width) }}
+      className={`group/block absolute top-[27px] flex h-[51px] cursor-grab items-center justify-center overflow-hidden rounded-[7px] border text-[12px] font-medium select-none active:cursor-grabbing ${
+        on
+          ? 'z-10 touch-none border-white bg-[#4a4a4a] text-white ring-1 ring-white'
+          : 'touch-pan-x text-[#dcdce0] hover:brightness-125'
+      }`}
+    >
+      <span data-edge="start" style={{ width: grip }} className={`${GRIP} left-0`} />
+      <span className="pointer-events-none truncate px-1">{word.word}</span>
+      <span data-edge="end" style={{ width: grip }} className={`${GRIP} right-0`} />
+    </div>
+  )
+})
+
+export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, onClose }: Props) {
+  // All times here count from where the lyrics begin, as they are saved.
   const length = Math.max(0.1, lyrics.trim_end - lyrics.trim_start)
-  const shift = lyrics.trim_start
-  const [words, setWords] = useState<Word[]>(() => lyrics.words.map((word) => ({ ...word })))
-  const [selected, setSelected] = useState<number | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [zoom, setZoom] = useState(1)
-  const [playing, setPlaying] = useState(false)
-  const [now, setNow] = useState(0)
-  const [tapSync, setTapSync] = useState(false)
+  const section = useMemo(() => {
+    const from = Math.max(0, range.start - lyrics.trim_start)
+    const to = Math.min(length, range.end - lyrics.trim_start)
+    return to - from > 0.5 ? { from, to } : { from: 0, to: length }
+  }, [range.start, range.end, lyrics.trim_start, length])
+  const hasMore = section.to - section.from < length - 0.5
+
+  const [words, setWords] = useState(() => withIds(lyrics.words))
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [whole, setWhole] = useState(false)
+  const [past, setPast] = useState<TimedWord[][]>([])
+  const [future, setFuture] = useState<TimedWord[][]>([])
+  const [draft, setDraft] = useState<string | null>(null)
   const [copied, setCopied] = useState<Word[]>([])
-  const audio = useRef<HTMLAudioElement | null>(null)
-  const track = useRef<HTMLDivElement | null>(null)
-  const drag = useRef<{ index: number; edge: 'start' | 'end' | 'move'; originX: number; start: number; end: number } | null>(
-    null,
+  const [scale, setScale] = useState(DEFAULT_SCALE)
+  const [rate, setRate] = useState(1)
+  const [playing, setPlaying] = useState(false)
+  const [sung, setSung] = useState<number | null>(null)
+  const [tap, setTap] = useState<Tap | null>(null)
+  const [seen, setSeen] = useState({ left: 0, width: 1400 })
+
+  const view = whole ? { from: 0, to: length } : section
+  const live = useRef(words)
+  const now = useRef(section.from)
+  const fresh = useRef<number | null>(null) // a word just added and not yet typed
+  const typing = useRef<number | null>(null) // the word in the text box
+  const anchor = useRef<number | null>(null)
+  const drag = useRef<Drag | null>(null)
+  const scrubbing = useRef(false)
+  const player = useRef<WordPlayer | null>(null)
+  const stopAt = useRef<number | null>(null) // set while a single word is being played
+  const dialog = useRef<HTMLDivElement>(null)
+  const track = useRef<HTMLDivElement>(null)
+  const chips = useRef<HTMLDivElement>(null)
+  const playhead = useRef<HTMLDivElement>(null)
+  const clock = useRef<HTMLSpanElement>(null)
+
+  const shown = useMemo(
+    () =>
+      words
+        .map((word, index) => ({ word, index }))
+        .filter(({ word }) => word.end > view.from + 0.01 && word.start < view.to - 0.01),
+    [words, view.from, view.to],
+  )
+  // While the song plays, the word being sung is the one the tools work on.
+  const picked = useMemo(() => (playing ? new Set(sung === null ? [] : [sung]) : selected), [playing, sung, selected])
+  const single = picked.size === 1 ? [...picked][0] : null
+  const index = single === null ? -1 : words.findIndex((word) => word.id === single)
+  const focus = tap ? (words[tap.index]?.id ?? null) : playing ? sung : single
+  const current = focus === null ? null : (words.find((word) => word.id === focus) ?? null)
+  const unsure = useMemo(() => shown.filter(({ word }) => isUnsure(word)), [shown])
+
+  // ---- Changing words -------------------------------------------------------
+
+  const put = (next: TimedWord[]) => {
+    live.current = next
+    setWords(next)
+  }
+  const remember = (before: TimedWord[]) => {
+    setPast((stack) => [...stack.slice(1 - MAX_UNDO), before])
+    setFuture([])
+  }
+  const change = (next: TimedWord[]) => {
+    if (next === live.current) return
+    remember(live.current)
+    put(next)
+  }
+  const select = (ids: Iterable<number>) => {
+    const next = new Set(ids)
+    anchor.current = [...next].at(-1) ?? null
+    setSelected(next)
+  }
+
+  function step(from: TimedWord[][], setFrom: typeof setPast, setTo: typeof setPast) {
+    const next = from.at(-1)
+    if (!next || tap) return
+    const here = live.current
+    setFrom((stack) => stack.slice(0, -1))
+    setTo((stack) => [...stack, here])
+    put(next)
+    setDraft(null)
+    fresh.current = null
+    typing.current = null
+    setSelected((ids) => new Set([...ids].filter((id) => next.some((word) => word.id === id))))
+  }
+  const undo = () => step(past, setPast, setFuture)
+  const redo = () => step(future, setFuture, setPast)
+
+  // ---- Playing --------------------------------------------------------------
+
+  /** Draw the playhead and clock directly, so playback doesn't redraw every word 60 times a second. */
+  const paint = useCallback(
+    (time: number, follow: boolean) => {
+      now.current = time
+      const x = (time - view.from) * scale
+      if (playhead.current) playhead.current.style.transform = `translateX(${x}px)`
+      if (clock.current) clock.current.textContent = formatTime(Math.max(0, time - view.from))
+      const box = track.current
+      if (follow && box && (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth * 0.82))
+        box.scrollLeft = x - box.clientWidth * 0.18
+    },
+    [view.from, scale],
   )
 
-  const phrases = useMemo(() => groupLyricPhrases(words), [words])
-  const phraseOf = useMemo(() => {
-    const map = new Map<number, number>()
-    let index = 0
-    phrases.forEach((phrase, phraseIndex) => {
-      phrase.forEach(() => {
-        map.set(index, phraseIndex)
-        index++
-      })
-    })
-    return map
-  }, [phrases])
+  // Zooming keeps the playhead where it is on screen.
+  const lastScale = useRef(scale)
+  useLayoutEffect(() => {
+    const box = track.current
+    if (box && lastScale.current !== scale) {
+      const seconds = now.current - view.from
+      const onScreen = seconds * lastScale.current - box.scrollLeft
+      const keep = onScreen >= 0 && onScreen <= box.clientWidth ? onScreen : box.clientWidth / 2
+      const middle = onScreen === keep ? seconds : (box.scrollLeft + keep) / lastScale.current
+      box.scrollLeft = middle * scale - keep
+      lastScale.current = scale
+    }
+    paint(now.current, false)
+  }, [paint, scale, view.from])
 
-  const active = words.findIndex((word) => now >= word.start && now < word.end)
-  const current = selected ?? (active >= 0 ? active : null)
-  const currentWord = current !== null ? words[current] : null
+  // Switching between the section and the whole song keeps your place.
+  useLayoutEffect(() => {
+    paint(Math.max(view.from, Math.min(view.to, now.current)), true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.from, view.to])
 
   useEffect(() => {
-    const player = new Audio(audioUrl(projectId))
-    audio.current = player
-    const onTime = () => setNow(Math.max(0, player.currentTime - shift))
-    const onEnd = () => setPlaying(false)
-    player.addEventListener('timeupdate', onTime)
-    player.addEventListener('ended', onEnd)
+    if (!buffer) return
+    const made = new WordPlayer(buffer)
+    player.current = made
     return () => {
-      player.pause()
-      player.removeEventListener('timeupdate', onTime)
-      player.removeEventListener('ended', onEnd)
+      made.close()
+      player.current = null
+      setPlaying(false)
     }
-  }, [projectId, shift])
+  }, [buffer])
+
+  const songTime = (time: number) => time + lyrics.trim_start
+  const startPlaying = (from: number, speed = 1) => {
+    if (!player.current) return
+    stopAt.current = null
+    player.current.play(songTime(from), speed)
+    setSung(wordAt(live.current, from)?.id ?? null)
+    setPlaying(true)
+  }
+  const pause = () => {
+    player.current?.stop()
+    setPlaying(false)
+  }
+  function togglePlay() {
+    if (!player.current) return
+    if (playing) {
+      pause()
+      // Stop on a wrong word and it is ready to fix.
+      const heard = wordAt(live.current, now.current)
+      if (heard) select([heard.id])
+      return
+    }
+    saveDraft()
+    startPlaying(now.current >= view.to - 0.05 ? view.from : now.current)
+  }
+  function seek(time: number, follow = true) {
+    const to = Math.max(view.from, Math.min(view.to, time))
+    paint(to, follow)
+    if (playing) startPlaying(to, tap ? rate : 1)
+  }
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const tag = (event.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      } else if (event.key === ' ') {
-        event.preventDefault()
-        if (tapSync) stampTap()
-        else togglePlay()
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && selected !== null) {
-        event.preventDefault()
-        copySelected()
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') {
-        event.preventDefault()
-        pasteCopied()
-      } else if ((event.key === 'Backspace' || event.key === 'Delete') && selected !== null) {
-        event.preventDefault()
-        removeSelected()
+    if (!playing) return
+    let frame = 0
+    const tick = () => {
+      const time = (player.current?.time() ?? 0) - lyrics.trim_start
+      const end = stopAt.current ?? view.to
+      if (time >= end) {
+        paint(end, false)
+        pause()
+        setTap(null)
+        return
       }
+      paint(time, true)
+      setSung(wordAt(live.current, time)?.id ?? null)
+      frame = requestAnimationFrame(tick)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, paint, view.to])
 
-  function seek(time: number) {
-    const player = audio.current
-    if (!player) return
-    player.currentTime = shift + Math.max(0, Math.min(length, time))
-    setNow(Math.max(0, Math.min(length, time)))
+  function hear(word: TimedWord) {
+    startPlaying(word.start)
+    stopAt.current = word.end
   }
 
-  function togglePlay() {
-    const player = audio.current
-    if (!player) return
-    if (playing) {
-      player.pause()
-      setPlaying(false)
-      return
-    }
-    if (player.currentTime < shift || player.currentTime > shift + length) player.currentTime = shift
-    void player.play().then(() => setPlaying(true), () => setPlaying(false))
-  }
+  // Keep the word in focus on screen in the list.
+  useEffect(() => {
+    if (focus === null) return
+    chips.current?.querySelector(`[data-id="${focus}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [focus])
 
-  function commit(next: Word[]) {
-    setWords(clampWords(next, length))
-  }
+  // ---- Selecting and typing -------------------------------------------------
 
-  function selectWord(index: number) {
-    setSelected(index)
-    setEditing(false)
-    const word = words[index]
-    if (word) seek(word.start)
-  }
-
-  function saveEdit() {
-    if (selected === null) return
-    const text = draft.trim()
-    if (!text) {
-      removeSelected()
-      return
-    }
-    const old = words[selected]
-    commit(words.toSpliced(selected, 1, ...spreadWords(text, old.start, old.end)))
-    setEditing(false)
-  }
-
-  function splitSelected() {
-    if (selected === null) return
-    const word = words[selected]
-    const mid = round((word.start + word.end) / 2)
-    if (mid - word.start < MIN_WORD || word.end - mid < MIN_WORD) return
-    const parts = word.word.split(/\s+/).filter(Boolean)
-    const left = parts.length > 1 ? parts[0] : word.word
-    const right = parts.length > 1 ? parts.slice(1).join(' ') : word.word
-    commit(words.toSpliced(selected, 1, { word: left, start: word.start, end: mid }, { word: right, start: mid, end: word.end }))
-    setSelected(selected + 1)
-  }
-
-  function addWord() {
-    const at = currentWord ? currentWord.end : now
-    let nextStart = Math.min(length - MIN_WORD, Math.max(0, at))
-    const followingIndex = words.findIndex((word) => word.start >= nextStart - 0.001)
-    const following = followingIndex >= 0 ? words[followingIndex] : null
-    let source = words
-    let nextEnd = Math.min(length, following ? following.start : nextStart + 0.35)
-    if (nextEnd - nextStart < MIN_WORD) {
-      if (following && following.end - following.start >= MIN_WORD * 2) {
-        nextEnd = round(following.start + MIN_WORD)
-        source = words.map((word, index) => (index === followingIndex ? { ...word, start: nextEnd } : word))
-      } else if (currentWord && currentWord.end - currentWord.start >= MIN_WORD * 2) {
-        nextStart = round(currentWord.end - MIN_WORD)
-        nextEnd = currentWord.end
-        source = words.map((word, index) => (index === current ? { ...word, end: nextStart } : word))
-      } else {
+  function pick(id: number, how: { range?: boolean; add?: boolean } = {}) {
+    const word = live.current.find((item) => item.id === id)
+    if (!word) return
+    if (how.range && anchor.current !== null) {
+      const a = live.current.findIndex((item) => item.id === anchor.current)
+      const b = live.current.indexOf(word)
+      if (a >= 0) {
+        setSelected(new Set(live.current.slice(Math.min(a, b), Math.max(a, b) + 1).map((item) => item.id)))
         return
       }
     }
-    const added = { word: 'word', start: round(nextStart), end: round(nextEnd) }
-    const next = clampWords([...source, added], length)
-    const index = next.findIndex((word) => word.word === added.word && word.start === added.start)
-    setWords(next)
-    setSelected(index >= 0 ? index : Math.max(0, next.length - 1))
-    setDraft('word')
-    setEditing(true)
-  }
-
-  function removeSelected() {
-    if (selected === null) return
-    commit(words.filter((_, index) => index !== selected))
-    setSelected(null)
-    setEditing(false)
-  }
-
-  function copySelected() {
-    if (selected === null) return
-    const word = words[selected]
-    setCopied([{ ...word, start: 0, end: word.end - word.start }])
-  }
-
-  function pasteCopied() {
-    if (!copied.length) return
-    const at = now
-    const pasted = copied.map((word) => ({
-      ...word,
-      start: at + word.start,
-      end: at + word.end,
-    }))
-    const next = clampWords([...words, ...pasted], length)
-    setWords(next)
-    const first = pasted[0]
-    const index = next.findIndex((word) => word.word === first.word && word.start === round(first.start))
-    if (index >= 0) setSelected(index)
-  }
-
-  function stampTap() {
-    const index = selected ?? words.findIndex((word) => word.start >= now - 0.02)
-    const target = index >= 0 ? index : 0
-    if (!words[target]) return
-    const start = round(now)
-    const prev = words[target - 1]
-    const next = words.map((word, i) => {
-      if (i === target) return { ...word, start, end: Math.max(word.end, start + MIN_WORD) }
-      if (i === target - 1 && prev) return { ...word, end: Math.max(prev.start + MIN_WORD, start) }
-      return word
-    })
-    commit(next)
-    setSelected(Math.min(words.length - 1, target + 1))
-  }
-
-  function timeFromEvent(clientX: number) {
-    const el = track.current
-    if (!el) return 0
-    const rect = el.getBoundingClientRect()
-    const width = el.scrollWidth || rect.width
-    return Math.max(0, Math.min(length, ((clientX - rect.left + el.scrollLeft) / width) * length))
-  }
-
-  function onTrackPointer(event: React.PointerEvent<HTMLDivElement>) {
-    if ((event.target as HTMLElement).closest('[data-word]')) return
-    seek(timeFromEvent(event.clientX))
-  }
-
-  function beginDrag(event: React.PointerEvent, index: number, edge: 'start' | 'end' | 'move') {
-    event.stopPropagation()
-    const word = words[index]
-    drag.current = { index, edge, originX: event.clientX, start: word.start, end: word.end }
-    setSelected(index)
-    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
-  }
-
-  function onDrag(event: React.PointerEvent) {
-    const job = drag.current
-    const el = track.current
-    if (!job || !el) return
-    const dt = ((event.clientX - job.originX) / Math.max(1, el.scrollWidth)) * length
-    const word = words[job.index]
-    if (!word) return
-    const prevEnd = words[job.index - 1]?.start ?? 0
-    const nextStart = words[job.index + 1]?.end ?? length
-    let start = job.start
-    let end = job.end
-    if (job.edge === 'move') {
-      const span = job.end - job.start
-      start = Math.max(prevEnd, Math.min(job.start + dt, nextStart - span))
-      end = start + span
-    } else if (job.edge === 'start') {
-      start = Math.max(prevEnd, Math.min(job.start + dt, job.end - MIN_WORD))
-    } else {
-      end = Math.min(nextStart, Math.max(job.end + dt, job.start + MIN_WORD))
+    if (how.add) {
+      const next = new Set(selected)
+      if (!next.delete(id)) next.add(id)
+      anchor.current = id
+      setSelected(next)
+      return
     }
-    setWords((prev) => prev.map((item, i) => (i === job.index ? { ...item, start: round(start), end: round(end) } : item)))
+    select([id])
+    seek(word.start)
   }
 
-  function endDrag() {
-    if (!drag.current) return
+  function edit(id: number | null = single) {
+    const word = live.current.find((item) => item.id === id)
+    if (!word || tap) return
+    if (playing) pause()
+    select([word.id])
+    typing.current = word.id
+    setDraft(word.word)
+  }
+
+  function saveDraft(): void {
+    // A box that is closing also loses focus, which must not end the edit that replaced it.
+    if (draft === null || typing.current === null || typing.current !== single) return
+    typing.current = null
+    setDraft(null)
+    const at = live.current.findIndex((word) => word.id === single)
+    const isFresh = fresh.current === single
+    fresh.current = null
+    if (at < 0) return
+    if (isFresh) {
+      // Adding and typing count as one step to undo.
+      if (draft.trim()) put(retext(live.current, at, draft))
+      else dropFresh()
+      return
+    }
+    const next = retext(live.current, at, draft)
+    change(next)
+    if (!draft.trim()) select(next[at] ? [next[at].id] : [])
+  }
+
+  function dropFresh() {
+    const before = past.at(-1)
+    if (before) put(before)
+    setPast((stack) => stack.slice(0, -1))
+    select([])
+  }
+
+  function cancelDraft() {
+    if (fresh.current !== null) dropFresh()
+    fresh.current = null
+    typing.current = null
+    setDraft(null)
+  }
+
+  function move(by: number, extend = false, thenEdit = false) {
+    const list = live.current
+    const from = list.findIndex((word) => word.id === (anchor.current ?? single))
+    const target = from < 0 ? shown[by > 0 ? 0 : shown.length - 1]?.word : list[from + by]
+    if (!target) return
+    if (extend) {
+      setSelected((ids) => new Set([...ids, target.id]))
+      anchor.current = target.id
+      return
+    }
+    pick(target.id)
+    if (thenEdit) edit(target.id)
+  }
+
+  /** Up and down go to the nearest word in the next row of the list. */
+  function moveRow(down: boolean) {
+    const here = chips.current?.querySelector<HTMLElement>(`[data-id="${single}"]`)
+    if (!here) return move(down ? 1 : -1)
+    const middle = here.offsetLeft + here.offsetWidth / 2
+    const rows = [...chips.current!.querySelectorAll<HTMLElement>('[data-id]')].filter((chip) =>
+      down ? chip.offsetTop > here.offsetTop + 4 : chip.offsetTop < here.offsetTop - 4,
+    )
+    const row = rows.at(down ? 0 : -1)?.offsetTop
+    const best = rows
+      .filter((chip) => chip.offsetTop === row)
+      .sort(
+        (a, b) =>
+          Math.abs(a.offsetLeft + a.offsetWidth / 2 - middle) - Math.abs(b.offsetLeft + b.offsetWidth / 2 - middle),
+      )[0]
+    if (best) pick(Number(best.dataset.id))
+  }
+
+  // ---- Toolbar --------------------------------------------------------------
+
+  const canSplit = index >= 0 && words[index].end - words[index].start >= 0.1
+
+  function split() {
+    if (!canSplit) return
+    const next = splitWord(live.current, index, now.current)
+    change(next)
+    select([next[index].id])
+  }
+  function add() {
+    if (playing) pause()
+    saveDraft()
+    // A selected word gets the new one right behind it, wherever the playhead is.
+    const beside = live.current.find((word) => word.id === single)
+    const added = addWord(live.current, beside ? (beside.start + beside.end) / 2 : now.current, length)
+    if (!added) return
+    change(added.words)
+    fresh.current = added.id
+    typing.current = added.id
+    select([added.id])
+    paint(added.words.find((word) => word.id === added.id)!.start, true)
+    setDraft('')
+  }
+  function remove() {
+    if (!picked.size) return
+    const next = live.current.filter((word) => !picked.has(word.id))
+    change(next)
+    // Land on the following word, so a run of wrong words can be cleared quickly.
+    const after = next.find((word) => word.start >= now.current - 0.001)
+    select(after ? [after.id] : [])
+  }
+  const copy = () => picked.size && setCopied(copyWords(live.current, picked))
+  function paste() {
+    const done = pasteWords(live.current, copied, now.current, length)
+    if (!done) return
+    change(done.words)
+    select(done.ids)
+  }
+  // One selected word is just where you are, so these change the whole song unless several are picked.
+  const some = selected.size > 1 ? selected : undefined
+  const restyle = (rule: (text: string) => string) => change(mapText(live.current, rule, some))
+  const scope = some ? `the ${some.size} selected words` : 'every word'
+
+  function nudge(edge: DragEdge, by: number) {
+    if (index < 0) return
+    change(dragWord(live.current, index, edge, by, length))
+  }
+  function nextUnsure() {
+    const later = unsure.find(({ word }) => word.start > now.current + 0.001) ?? unsure[0]
+    if (later) pick(later.word.id)
+  }
+
+  // ---- Tap to sync ----------------------------------------------------------
+
+  function startTap() {
+    if (!player.current) return
+    saveDraft()
+    const from = index >= 0 ? index : (shown.find(({ word }) => word.start >= now.current - 0.01) ?? shown[0])?.index
+    if (from === undefined) return
+    remember(live.current)
+    setTap({ index: from, before: live.current })
+    const lead = Math.max(view.from, live.current[from].start - 2)
+    paint(lead, true)
+    startPlaying(lead, rate)
+  }
+  function stopTap() {
+    pause()
+    if (tap && live.current === tap.before) setPast((stack) => stack.slice(0, -1))
+    if (tap) select([words[Math.min(tap.index, words.length - 1)].id])
+    setTap(null)
+  }
+  function stamp() {
+    if (!tap) return
+    if (!playing) return startPlaying(now.current, rate)
+    const time = (player.current?.time() ?? 0) - lyrics.trim_start
+    put(tapWord(live.current, tap.before, tap.index, time, length))
+    const next = live.current[tap.index + 1]
+    if (next && next.start < view.to) setTap({ ...tap, index: tap.index + 1 })
+    else stopTap()
+  }
+  function untap() {
+    if (!tap) return
+    const back = Math.max(0, tap.index - 1)
+    setTap({ ...tap, index: back })
+    const from = Math.max(view.from, live.current[back].start - 1.5)
+    paint(from, true)
+    startPlaying(from, rate)
+  }
+  function changeRate(next: number) {
+    setRate(next)
+    if (tap && playing) startPlaying(now.current, next)
+  }
+
+  // ---- Keyboard -------------------------------------------------------------
+
+  const close = () => {
+    if (past.length && !window.confirm('Close without saving your changes to the lyrics?')) return
+    onClose()
+  }
+
+  useEffect(() => {
+    // Listens first and stops there, so the studio behind doesn't also play, shuffle or undo.
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      // The word box handles its own keys, and the studio already ignores typing.
+      if (target?.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') return
+      event.stopPropagation()
+      const command = event.metaKey || event.ctrlKey
+      const key = event.key.toLowerCase()
+      const run = (action: () => void) => {
+        event.preventDefault()
+        action()
+      }
+      if (event.key === 'Tab') return trapFocus(event)
+      if (tap) {
+        if (event.repeat) return event.preventDefault()
+        if (key === ' ' || key === 'enter') run(stamp)
+        else if (key === 'backspace') run(untap)
+        else if (key === 'escape') run(stopTap)
+        return
+      }
+      if (command && key === 'z') run(event.shiftKey ? redo : undo)
+      else if (command && key === 'c') run(copy)
+      else if (command && key === 'v') run(paste)
+      else if (command && key === 'a') run(() => setSelected(new Set(shown.map(({ word }) => word.id))))
+      else if (command) return
+      else if (key === ' ') run(togglePlay)
+      else if (key === 'enter' && target?.closest('[data-tool]')) return
+      else if (key === 'enter') run(() => edit())
+      else if (key === 'backspace' || key === 'delete') run(remove)
+      else if (key === 'escape') run(() => (selected.size ? select([]) : close()))
+      else if (key === 'arrowleft' || key === 'arrowright') {
+        if (target?.tagName === 'INPUT') return
+        const by = key === 'arrowleft' ? -1 : 1
+        run(() => (event.altKey ? nudge('move', by * (event.shiftKey ? NUDGE_FAST : NUDGE)) : move(by, event.shiftKey)))
+      } else if (key === 'arrowup' || key === 'arrowdown') {
+        if (target?.tagName !== 'INPUT') run(() => moveRow(key === 'arrowdown'))
+      } else if (key === 's') run(split)
+      else if (key === 'a') run(add)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  })
+
+  function trapFocus(event: KeyboardEvent) {
+    const stops = [...(dialog.current?.querySelectorAll<HTMLElement>('button, input') ?? [])].filter(
+      (item) => item.tabIndex >= 0 && !(item as HTMLButtonElement).disabled && item.offsetParent,
+    )
+    const at = stops.indexOf(document.activeElement as HTMLElement)
+    const next = event.shiftKey ? at - 1 : at + 1
+    if (at >= 0 && next >= 0 && next < stops.length) return
+    event.preventDefault()
+    stops.at(event.shiftKey ? -1 : 0)?.focus()
+  }
+
+  // Open on the word that was clicked, or at the start of the section.
+  useEffect(() => {
+    dialog.current?.focus()
+    const word = openAt === null || openAt === undefined ? null : live.current[openAt]
+    if (!word) return
+    if (word.end <= section.from || word.start >= section.to) setWhole(true)
+    select([word.id])
+    now.current = word.start
+    requestAnimationFrame(() => paint(word.start, true))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // ---- Timeline pointer -----------------------------------------------------
+
+  const timeAt = (clientX: number) => {
+    const box = track.current!
+    return view.from + (clientX - box.getBoundingClientRect().left + box.scrollLeft) / scale
+  }
+
+  /** Move the playhead by hand. The word it lands on becomes the active one. */
+  function scrub(clientX: number) {
+    const time = Math.max(view.from, Math.min(view.to, timeAt(clientX)))
+    seek(time, false)
+    const under = live.current.find((word) => word.start <= time && time < word.end)
+    if (!under) {
+      if (selected.size) select([])
+    } else if (single !== under.id) select([under.id])
+  }
+
+  function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || tap) return
+    saveDraft()
+    const target = event.target as HTMLElement
+    const id = Number(target.closest<HTMLElement>('[data-id]')?.dataset.id)
+    // On touch, dragging the empty track scrolls it, so only a tap there moves the playhead.
+    if (!id) {
+      if (event.pointerType === 'mouse') {
+        scrubbing.current = true
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }
+      scrub(event.clientX)
+      return
+    }
+    if (event.shiftKey || event.metaKey || event.ctrlKey) {
+      pick(id, { range: event.shiftKey, add: !event.shiftKey })
+      return
+    }
+    // A finger scrolls the timeline unless it lands on the word already selected.
+    const held = event.pointerType !== 'mouse' && !selected.has(id)
+    if (!held) event.currentTarget.setPointerCapture(event.pointerId)
+    const edge = (target.dataset.edge as DragEdge | undefined) ?? 'move'
+    drag.current = { id, edge, x: event.clientX, before: live.current, moved: false, held }
+  }
+
+  function onPointerMove(event: React.PointerEvent) {
+    if (scrubbing.current) return scrub(event.clientX)
+    const job = drag.current
+    if (!job || job.held) return
+    if (!job.moved) {
+      if (Math.abs(event.clientX - job.x) < DRAG_SLOP) return
+      job.moved = true
+      if (playing) pause()
+      remember(job.before)
+      select([job.id])
+    }
+    const at = job.before.findIndex((word) => word.id === job.id)
+    const next = dragWord(job.before, at, job.edge, (event.clientX - job.x) / scale, length)
+    put(next)
+    paint(job.edge === 'end' ? next[at].end : next[at].start, false)
+  }
+
+  function endPointer(event: React.PointerEvent) {
+    const job = drag.current
+    scrubbing.current = false
     drag.current = null
-    setWords((prev) => clampWords(prev, length))
+    if (job && !job.moved && event.type === 'pointerup') pick(job.id)
   }
 
-  const timelineWidth = `${Math.max(1, length) * 110 * zoom}px`
+  const measure = useCallback(() => {
+    const box = track.current
+    if (!box) return
+    // In coarse steps, so scrolling only redraws now and then.
+    const left = Math.floor(box.scrollLeft / 200) * 200
+    const width = box.clientWidth
+    setSeen((old) => (old.left === left && old.width === width ? old : { left, width }))
+  }, [])
+  useEffect(() => {
+    measure()
+    const observer = new ResizeObserver(measure)
+    if (track.current) observer.observe(track.current)
+    return () => observer.disconnect()
+  }, [measure])
+
+  const width = (view.to - view.from) * scale
+  const inSight = (left: number, right: number) => right > seen.left - 300 && left < seen.left + seen.width + 500
+  const gap = scale >= 90 ? 1 : 2
+  const ticks: number[] = []
+  for (let t = 0; t <= view.to - view.from; t += gap / 2) if (inSight(t * scale, t * scale)) ticks.push(t)
+
+  const tool = (active: boolean) =>
+    `h-8 shrink-0 rounded-md px-3 text-[13px] font-semibold transition-colors ${
+      active ? 'bg-[#282828] text-white hover:bg-[#363636]' : 'cursor-default text-white/25'
+    }`
+  const plain =
+    'flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-[13px] font-medium text-white/75 transition-colors hover:bg-white/[0.07] hover:text-white'
+  const divider = <span className="mx-1 h-5 w-px shrink-0 bg-white/[0.12]" aria-hidden />
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 sm:p-6">
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="word-timeline-title"
-        className="flex h-[min(92dvh,860px)] w-[min(1180px,100%)] flex-col overflow-hidden rounded-2xl border border-white/[0.10] bg-[#101012] shadow-[0_24px_80px_-24px_rgba(0,0,0,0.85)]"
+        onClick={(event) => {
+          // After a mouse click, keys go back to the timeline, so Enter doesn't press the button again.
+          if (event.detail && (event.target as HTMLElement).closest('[data-tool]') && typing.current === null)
+            dialog.current?.focus()
+        }}
+        className="flex h-dvh w-full max-w-[1280px] flex-col overflow-hidden border-white/[0.13] bg-[#101010] text-white outline-none sm:h-[min(90dvh,740px)] sm:rounded-2xl sm:border [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-1 [&_button:focus-visible]:outline-white/70"
       >
-        <header className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] px-4 py-3">
-          <div className="mr-auto min-w-0">
-            <h2 id="word-timeline-title" className="text-[13px] font-semibold text-white">
+        <header className="flex shrink-0 items-center border-b border-white/[0.09]">
+          <div className="scrollbar-hide flex h-[55px] min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-4">
+            <h2 id="word-timeline-title" className="shrink-0 text-[15px] font-semibold">
               Word timeline
             </h2>
-            <p className="font-mono text-[11px] text-white/45 tabular-nums">
-              {formatTime(now)} / {formatTime(length)}
-            </p>
+            {hasMore ? (
+              <button
+                type="button"
+                data-tool
+                disabled={tap !== null}
+                onClick={() => setWhole((on) => !on)}
+                title={whole ? 'Show only the section in use' : 'Show the whole song'}
+                className="ml-1 h-7 shrink-0 rounded-md px-1.5 text-[13px] text-white/50 underline decoration-white/25 underline-offset-4 hover:text-white"
+              >
+                {whole ? 'whole song' : 'section'}
+              </button>
+            ) : (
+              <span className="ml-2.5 shrink-0 text-[13px] text-white/50">section</span>
+            )}
+            <span className="ml-1.5 shrink-0 text-[14px] text-white/65 tabular-nums">
+              <span ref={clock}>0:00.0</span> / {formatTime(view.to - view.from)}
+            </span>
+            {divider}
+            <button type="button" data-tool title="Split at the playhead (S)" disabled={!canSplit || !!tap} onClick={split} className={tool(canSplit && !tap)}>
+              Split
+            </button>
+            <button type="button" data-tool title="Add a word (A)" disabled={!!tap} onClick={add} className={tool(!tap)}>
+              Add
+            </button>
+            <button type="button" data-tool title="Delete (Backspace)" disabled={!picked.size || !!tap} onClick={remove} className={tool(picked.size > 0 && !tap)}>
+              Delete
+            </button>
+            <button type="button" data-tool title="Copy (⌘C). Shift-click to pick a whole phrase." disabled={!picked.size || !!tap} onClick={copy} className={tool(picked.size > 0 && !tap)}>
+              Copy
+            </button>
+            <button type="button" data-tool title="Paste at the playhead (⌘V). A phrase replaces the words it lands on." disabled={!copied.length || !!tap} onClick={paste} className={tool(copied.length > 0 && !tap)}>
+              Paste
+            </button>
+            {divider}
+            <label className="flex shrink-0 items-center gap-2 text-[13px] text-white/65">
+              Zoom
+              <input
+                type="range"
+                min={MIN_SCALE}
+                max={MAX_SCALE}
+                value={scale}
+                onChange={(e) => setScale(Number(e.target.value))}
+                className="viryl-range w-[90px]"
+                style={{ ['--range-pct' as string]: `${((scale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)) * 100}%` }}
+              />
+            </label>
+            {divider}
+            <button
+              type="button"
+              data-tool
+              aria-label="Undo"
+              title="Undo (⌘Z)"
+              disabled={!past.length || !!tap}
+              onClick={undo}
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/[0.07] disabled:text-white/20 disabled:hover:bg-transparent"
+            >
+              <Undo2 size={16} aria-hidden />
+            </button>
+            {divider}
+            {(['lower', 'title', 'upper'] as const).map((mode, i) => (
+              <button
+                key={mode}
+                type="button"
+                data-tool
+                disabled={!!tap}
+                title={`Make ${scope} ${['lower case', 'start with a capital', 'upper case'][i]}`}
+                onClick={() => restyle(recase(mode))}
+                className={plain}
+              >
+                {['aa', 'Aa', 'AA'][i]}
+              </button>
+            ))}
+            <button type="button" data-tool disabled={!!tap} title={`Star out swearing in ${scope}`} onClick={() => restyle(censor)} className={plain}>
+              <CircleAlert size={15} aria-hidden /> Censor
+            </button>
+            <button type="button" data-tool disabled={!!tap} title={`Remove punctuation from ${scope}`} onClick={() => restyle(stripPunctuation)} className={`${plain} mr-2`}>
+              <RemoveFormatting size={15} aria-hidden /> Remove punctuation
+            </button>
           </div>
-          <button type="button" onClick={splitSelected} disabled={selected === null} className={toolBtn}>
-            Split
-          </button>
-          <button type="button" onClick={addWord} className={toolBtn}>
-            Add
-          </button>
-          <button type="button" onClick={removeSelected} disabled={selected === null} className={toolBtn}>
-            Delete
-          </button>
-          <button type="button" onClick={copySelected} disabled={selected === null} className={toolBtn}>
-            Copy
-          </button>
-          <button type="button" onClick={pasteCopied} disabled={!copied.length} className={toolBtn}>
-            Paste
-          </button>
-          <label className="flex items-center gap-2 text-[10px] tracking-[0.08em] text-white/50 uppercase">
-            Zoom
-            <input
-              type="range"
-              min={1}
-              max={6}
-              step={0.25}
-              value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
-              className="viryl-range w-24"
-              style={{ ['--range-pct' as string]: `${((zoom - 1) / 5) * 100}%` }}
-            />
-          </label>
-          <button type="button" onClick={() => commit(applyLyricCase(words, 'lower', selected === null ? undefined : [selected]))} className={toolBtn}>
-            aa
-          </button>
-          <button type="button" onClick={() => commit(applyLyricCase(words, 'title', selected === null ? undefined : [selected]))} className={toolBtn}>
-            Aa
-          </button>
-          <button type="button" onClick={() => commit(applyLyricCase(words, 'upper', selected === null ? undefined : [selected]))} className={toolBtn}>
-            AA
-          </button>
-          <button type="button" onClick={() => commit(censorLyricWords(words))} className={toolBtn}>
-            Censor
-          </button>
-          <button type="button" onClick={() => commit(stripLyricPunctuation(words))} className={toolBtn}>
-            Remove punctuation
-          </button>
-          <button type="button" aria-label="Close timeline" onClick={onClose} className="rounded-full p-1.5 text-white/50 hover:text-white">
-            <X size={16} />
+          <button type="button" data-tool aria-label="Close" onClick={close} className="mx-2.5 flex size-9 shrink-0 items-center justify-center rounded-md text-white/65 transition-colors hover:bg-white/[0.07] hover:text-white">
+            <X size={17} aria-hidden />
           </button>
         </header>
 
-        <div className="border-b border-white/[0.08] px-4 py-3">
-          <div className="flex items-stretch gap-3">
+        <div className="flex h-[104px] shrink-0 border-b border-white/[0.09]">
+          <div className="flex w-[52px] shrink-0 items-center justify-center border-r border-white/[0.09] sm:w-[66px]">
             <button
               type="button"
+              data-tool
               aria-label={playing ? 'Pause' : 'Play'}
-              onClick={togglePlay}
-              className="flex size-10 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-white"
+              title={buffer ? 'Space' : 'Loading the song…'}
+              disabled={!buffer}
+              onClick={tap ? stopTap : togglePlay}
+              className="flex size-9 items-center justify-center rounded-lg bg-[#232323] transition-colors hover:bg-[#333] disabled:opacity-40"
             >
-              {playing ? <Pause size={14} /> : <Play size={14} />}
+              {playing ? <Pause size={16} aria-hidden /> : <Play size={16} className="translate-x-px" aria-hidden />}
             </button>
-            <div
-              ref={track}
-              onPointerDown={onTrackPointer}
-              onPointerMove={onDrag}
-              onPointerUp={endDrag}
-              className="relative h-[88px] min-w-0 flex-1 overflow-x-auto overflow-y-hidden rounded-xl border border-white/[0.08] bg-[#0a0a0b]"
-            >
-              <div className="relative h-full min-w-full" style={{ width: timelineWidth }}>
-                {phrases.map((phrase, phraseIndex) => {
-                  const start = phrase[0]?.start ?? 0
-                  const end = phrase.at(-1)?.end ?? start
-                  return (
-                    <div
-                      key={`${phraseIndex}-${start}`}
-                      className="absolute top-3 flex h-12 overflow-hidden rounded-md"
-                      style={{
-                        left: `${(start / length) * 100}%`,
-                        width: `${Math.max(1.2, ((end - start) / length) * 100)}%`,
-                        background: `${PHRASE_COLORS[phraseIndex % PHRASE_COLORS.length]}33`,
-                      }}
-                    >
-                      {phrase.map((word) => {
-                        const index = words.findIndex((item) => item === word || (item.start === word.start && item.word === word.word))
-                        const activeWord = index === current
-                        return (
-                          <button
-                            key={`${index}-${word.start}`}
-                            type="button"
-                            data-word
-                            onPointerDown={(event) => beginDrag(event, index, 'move')}
-                            className={`relative min-w-0 flex-1 truncate px-1 text-[10px] ${
-                              activeWord ? 'bg-white text-black' : 'text-white/90'
-                            }`}
-                            style={{ flexGrow: Math.max(0.4, word.end - word.start) }}
-                          >
-                            <span
-                              className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize"
-                              onPointerDown={(event) => beginDrag(event, index, 'start')}
-                            />
-                            {word.word}
-                            <span
-                              className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize"
-                              onPointerDown={(event) => beginDrag(event, index, 'end')}
-                            />
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )
-                })}
-                <div
-                  className="pointer-events-none absolute inset-y-0 w-px bg-white"
-                  style={{ left: `${(now / length) * 100}%` }}
-                />
+          </div>
+          <div
+            ref={track}
+            onScroll={measure}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endPointer}
+            onPointerCancel={endPointer}
+            onDoubleClick={(event) => {
+              const id = Number((event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id)
+              if (id) edit(id)
+            }}
+            className="relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+          >
+            <div className="relative h-[92px]" style={{ width: width + 40 }}>
+              {ticks.map((t) => (
+                <span key={t} aria-hidden className="pointer-events-none absolute top-0 text-[10px] text-white/45 tabular-nums" style={{ left: t * scale }}>
+                  <span className={`absolute left-0 w-px bg-white/25 ${t % gap ? 'top-[18px] h-1' : 'top-[16px] h-1.5'}`} />
+                  {t % gap === 0 && t > 0 && <span className="absolute top-0.5 -translate-x-1/2">{formatTime(t)}</span>}
+                </span>
+              ))}
+              {shown.map(({ word, index: at }) => {
+                const left = (word.start - view.from) * scale
+                const size = (word.end - word.start) * scale
+                return inSight(left, left + size) ? (
+                  <Block key={word.id} word={word} tone={at % TONES.length} on={word.id === focus || (!playing && selected.has(word.id))} left={left} width={size} />
+                ) : null
+              })}
+              <div ref={playhead} aria-hidden className="pointer-events-none absolute top-[18px] left-0 z-20 h-[62px] w-0">
+                <span className="absolute inset-y-0 -left-px w-[1.5px] bg-white" />
+                <span className="absolute top-[7px] -left-[5px] size-[10px] rounded-full bg-white" />
               </div>
             </div>
           </div>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-          <div className="min-h-0 overflow-y-auto border-b border-white/[0.08] p-4 md:border-r md:border-b-0">
-            <div className="flex flex-wrap gap-1.5">
-              {words.map((word, index) => {
-                const phrase = phraseOf.get(index) ?? 0
-                const on = index === current
-                return (
-                  <button
-                    key={`${index}-${word.start}`}
-                    type="button"
-                    onClick={() => selectWord(index)}
-                    className={`rounded-md px-2 py-1 text-[12px] transition ${
-                      on ? 'bg-white text-black' : 'text-white/90 hover:brightness-110'
-                    }`}
-                    style={on ? undefined : { background: `${PHRASE_COLORS[phrase % PHRASE_COLORS.length]}40` }}
-                  >
-                    {word.word}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          <div className="flex min-h-[180px] flex-col items-center justify-center p-6 text-center">
-            <p className="text-[11px] text-white/40">Current word (click to edit)</p>
-            {currentWord ? (
-              editing ? (
-                <input
-                  autoFocus
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onBlur={saveEdit}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') saveEdit()
-                    if (e.key === 'Escape') setEditing(false)
-                  }}
-                  className="mt-4 w-full max-w-sm rounded-lg border border-white/[0.16] bg-[#0a0a0b] px-3 py-2 text-center text-3xl text-white outline-none"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft(currentWord.word)
-                    setEditing(true)
-                  }}
-                  className="mt-4 text-4xl font-semibold tracking-tight text-white"
-                >
-                  {currentWord.word}
-                </button>
-              )
+        <div className="flex min-h-0 flex-1 flex-col-reverse md:flex-row">
+          <div
+            ref={chips}
+            onClick={(event) => {
+              if (tap) return
+              const id = Number((event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id)
+              if (id) pick(id, { range: event.shiftKey, add: event.metaKey || event.ctrlKey })
+              else select([])
+            }}
+            onDoubleClick={(event) => {
+              const id = Number((event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id)
+              if (id) edit(id)
+            }}
+            className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 md:flex-none md:basis-1/2 md:border-r md:border-white/[0.09]"
+          >
+            {shown.length ? (
+              <div className="flex flex-wrap gap-x-[7px] gap-y-[7px]">
+                {shown.map(({ word, index: at }) => (
+                  <Chip key={word.id} word={word} tone={at % TONES.length} on={word.id === focus || (!playing && !tap && selected.has(word.id))} />
+                ))}
+              </div>
             ) : (
-              <p className="mt-6 text-sm text-white/35">No active word</p>
-            )}
-            {currentWord && (
-              <p className="mt-3 font-mono text-[11px] text-white/40 tabular-nums">
-                {currentWord.start.toFixed(2)}s – {currentWord.end.toFixed(2)}s
+              <p className="px-1 py-2 text-[14px] text-white/55">
+                No words here yet. Move the playhead to where one is sung, then press Add.
               </p>
             )}
           </div>
+
+          <div className="flex h-[188px] shrink-0 flex-col border-b border-white/[0.09] px-5 pt-4 pb-4 md:h-auto md:min-w-0 md:flex-1 md:shrink md:border-b-0">
+            <p className="text-[14px] text-white/55">
+              {tap
+                ? 'Tap as each word starts'
+                : selected.size > 1
+                  ? `${selected.size} words selected`
+                  : draft !== null
+                    ? 'Enter saves. Tab saves and goes to the next word.'
+                    : 'Current word (click to edit!)'}
+            </p>
+            <div className="flex min-h-0 flex-1 items-center justify-center">
+              {tap ? (
+                <button type="button" onPointerDown={(e) => { e.preventDefault(); stamp() }} className="flex h-full w-full touch-none flex-col items-center justify-center gap-2 rounded-xl select-none active:bg-white/[0.05]">
+                  <span className="max-w-full truncate text-[34px] font-semibold md:text-[52px]">{current?.word}</span>
+                  <span className="max-w-full truncate text-[16px] text-white/50">
+                    {words.slice(tap.index + 1, tap.index + 6).map((word) => word.word).join(' ') || 'Last word'}
+                  </span>
+                </button>
+              ) : draft !== null ? (
+                <input
+                  key={single}
+                  autoFocus
+                  aria-label="Word"
+                  value={draft}
+                  placeholder="new word"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={saveDraft}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      saveDraft()
+                      dialog.current?.focus()
+                    } else if (e.key === 'Tab') {
+                      e.preventDefault()
+                      saveDraft()
+                      move(e.shiftKey ? -1 : 1, false, true)
+                    } else if (e.key === 'Escape') {
+                      cancelDraft()
+                      dialog.current?.focus()
+                    }
+                  }}
+                  className="w-full border-b-2 border-white/30 bg-transparent pb-1 text-center text-[34px] font-semibold caret-white outline-none placeholder:text-white/25 focus:border-white md:text-[52px]"
+                />
+              ) : current ? (
+                <button
+                  type="button"
+                  data-tool
+                  onClick={() => edit(current.id)}
+                  className="max-w-full cursor-text truncate rounded-lg px-4 py-1 text-[34px] font-semibold transition-colors hover:bg-white/[0.06] md:text-[52px]"
+                >
+                  {current.word}
+                </button>
+              ) : (
+                <p className="text-[16px] text-white/40 italic">No active word</p>
+              )}
+            </div>
+            <div className="flex h-8 shrink-0 items-center justify-center gap-5">
+              {tap ? (
+                <div className="flex items-center gap-1 text-[13px] text-white/65" role="group" aria-label="Song speed">
+                  <span className="mr-1">Speed</span>
+                  {RATES.map((value) => (
+                    <button key={value} type="button" data-tool aria-pressed={rate === value} onClick={() => changeRate(value)} className={`h-8 rounded-md px-2.5 tabular-nums ${rate === value ? 'bg-[#333] text-white' : 'hover:text-white'}`}>
+                      {value}×
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                index >= 0 && !playing && (
+                  <>
+                    <Nudge label="Starts" value={words[index].start - view.from} onNudge={(by) => nudge('start', by)} />
+                    <button type="button" data-tool aria-label="Hear this word" title="Hear this word" disabled={!buffer} onClick={() => hear(words[index])} className="flex size-8 items-center justify-center rounded-md bg-[#282828] transition-colors hover:bg-[#363636] disabled:opacity-40">
+                      <Play size={13} className="translate-x-px" aria-hidden />
+                    </button>
+                    <Nudge label="Ends" value={words[index].end - view.from} onNudge={(by) => nudge('end', by)} />
+                  </>
+                )
+              )}
+            </div>
+          </div>
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] px-4 py-3">
+        <footer className="flex shrink-0 items-center gap-2 border-t border-white/[0.09] px-3 py-3.5 sm:gap-3 sm:px-[22px]">
           <button
             type="button"
-            onClick={() => setTapSync((value) => !value)}
-            className={`rounded-full border px-3 py-1.5 text-[11px] ${
-              tapSync ? 'border-white bg-white text-black' : 'border-white/[0.12] text-white/70'
+            data-tool
+            disabled={!buffer || !shown.length}
+            onClick={tap ? stopTap : startTap}
+            className={`flex h-[39px] shrink-0 items-center gap-2 rounded-[10px] border px-3.5 text-[14px] font-medium transition-colors disabled:opacity-40 ${
+              tap ? 'border-white bg-white text-black' : 'border-white/[0.14] bg-[#171717] text-white/80 hover:border-white/30 hover:text-white'
             }`}
           >
-            {tapSync ? 'Tap to sync · Space stamps the next word' : 'Tap to sync (optional)'}
+            <Hand size={16} aria-hidden />
+            {tap ? 'Stop tapping' : 'Tap to sync'}
+            {!tap && <span className="hidden sm:inline">(optional)</span>}
           </button>
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="rounded-full px-3 py-1.5 text-[12px] text-white/60 hover:text-white">
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onSave({
-                  words: clampWords(words, length),
-                  trim_start: lyrics.trim_start,
-                  trim_end: lyrics.trim_end,
-                  edited: true,
-                })
-              }
-              className="rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-black"
-            >
-              Save and continue
-            </button>
-          </div>
+          {tap ? (
+            <p className="hidden min-w-0 truncate text-[13px] text-white/55 md:block">
+              Space on each word. Backspace goes back one.
+            </p>
+          ) : (
+            unsure.length > 0 && (
+              <button type="button" data-tool onClick={nextUnsure} title="Go to the next word the finder wasn't sure about" className="hidden h-[39px] min-w-0 truncate rounded-[10px] px-2.5 text-[13px] text-white/65 underline decoration-[#ffc857] decoration-dotted decoration-2 underline-offset-4 hover:text-white sm:block">
+                {unsure.length === 1 ? '1 word to check' : `${unsure.length} words to check`}
+              </button>
+            )
+          )}
+          <button type="button" data-tool onClick={close} className="ml-auto h-[39px] rounded-[10px] px-3 text-[14px] text-white/65 transition-colors hover:text-white sm:px-5">
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-tool
+            onClick={() => {
+              // Anything still being typed was saved when the box lost focus to this button.
+              onSave({ ...lyrics, words: withoutIds(settle(live.current, length)), edited: true })
+            }}
+            className="h-[39px] shrink-0 rounded-[10px] bg-[#ececec] px-4 text-[14px] font-semibold text-black transition-colors hover:bg-white sm:px-6"
+          >
+            Save<span className="hidden sm:inline"> and continue</span>
+          </button>
         </footer>
       </div>
     </div>,
@@ -521,5 +983,19 @@ export default function WordTimeline({ projectId, lyrics, onSave, onClose }: Pro
   )
 }
 
-const toolBtn =
-  'rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[10px] font-semibold tracking-[0.06em] text-white/70 uppercase transition hover:border-white/[0.18] hover:text-white disabled:opacity-35'
+function Nudge({ label, value, onNudge }: { label: string; value: number; onNudge: (by: number) => void }) {
+  const button = 'flex size-7 items-center justify-center rounded-md bg-[#282828] text-white/85 transition-colors hover:bg-[#363636]'
+  const by = (event: React.MouseEvent) => (event.shiftKey ? NUDGE_FAST : NUDGE)
+  return (
+    <span className="flex items-center gap-1.5 text-[13px] text-white/65">
+      <span className="hidden sm:inline">{label}</span>
+      <button type="button" data-tool aria-label={`${label} earlier`} title="Earlier. Hold Shift for a bigger step." className={button} onClick={(e) => onNudge(-by(e))}>
+        <Minus size={13} aria-hidden />
+      </button>
+      <span className="w-[50px] text-center text-white tabular-nums">{value.toFixed(2)}s</span>
+      <button type="button" data-tool aria-label={`${label} later`} title="Later. Hold Shift for a bigger step." className={button} onClick={(e) => onNudge(by(e))}>
+        <Plus size={13} aria-hidden />
+      </button>
+    </span>
+  )
+}

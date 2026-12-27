@@ -206,9 +206,6 @@ export function alignPlainLyrics(text: string, start: number, end: number): Word
   return sanitizeImported(out, duration)
 }
 
-const SWEAR =
-  /\b(?:fuck(?:ing|er|ed)?|shit(?:ty)?|bitch(?:es)?|asshole|bastard|dick|cunt|piss(?:ed)?|slut|whore|damn)\b/gi
-
 function lyricNorm(word: string): string {
   return word.toLowerCase().replace(/[^a-z0-9']+/g, '')
 }
@@ -316,33 +313,6 @@ export function alignKnownLyrics(heard: Word[], text: string, length: number): W
     cursor = end
   }
   return sanitizeImported(out, length)
-}
-
-export function applyLyricCase(words: Word[], mode: 'lower' | 'title' | 'upper', indexes?: number[]): Word[] {
-  const pick = indexes ? new Set(indexes) : null
-  return words.map((word, index) => {
-    if (pick && !pick.has(index)) return word
-    const text =
-      mode === 'lower'
-        ? word.word.toLowerCase()
-        : mode === 'upper'
-          ? word.word.toUpperCase()
-          : word.word.replace(/\S+/g, (part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-    return { ...word, word: text }
-  })
-}
-
-export function stripLyricPunctuation(words: Word[]): Word[] {
-  return words
-    .map((word) => ({ ...word, word: word.word.replace(/^[^\w'*]+|[^\w'*]+$/g, '').replace(/[.,!?;:…"“”]+/g, '') }))
-    .filter((word) => word.word.trim())
-}
-
-export function censorLyricWords(words: Word[]): Word[] {
-  return words.map((word) => ({
-    ...word,
-    word: word.word.replace(SWEAR, (hit) => `${hit[0]}${'*'.repeat(Math.max(1, hit.length - 1))}`),
-  }))
 }
 
 export function groupLyricPhrases(words: Word[]): Word[][] {

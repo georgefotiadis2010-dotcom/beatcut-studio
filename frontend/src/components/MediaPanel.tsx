@@ -1,31 +1,16 @@
-import { Check, ChevronDown, Clock, FolderOpen, Layers, LoaderCircle, Plus, Upload } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { listBoards, listClips, thumbUrl, uploadClips, type Board, type Clip, type ClipColor } from '../api'
+import { Check, ChevronDown, Clock, FolderOpen, Layers, LoaderCircle, Plus, Trash2, Upload } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { deleteClip, listBoards, listClips, thumbUrl, uploadClips, type Board, type Clip, type ClipColor } from '../api'
 import { formatTime } from '../trim'
-
-const COLORS: ClipColor[] = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'mono']
-const SWATCH: Record<ClipColor, string> = {
-  red: '#f5484d',
-  orange: '#f2853a',
-  yellow: '#e8c33d',
-  green: '#3ecf74',
-  teal: '#38c5bb',
-  blue: '#4f8dff',
-  purple: '#a05ce8',
-  pink: '#f06bb4',
-  mono: 'linear-gradient(135deg, #f2f2f2 0 50%, #2a2a2e 50% 100%)',
-}
-const GLOW: Record<ClipColor, string> = {
-  red: '#f5484d',
-  orange: '#f2853a',
-  yellow: '#e8c33d',
-  green: '#3ecf74',
-  teal: '#38c5bb',
-  blue: '#4f8dff',
-  purple: '#a05ce8',
-  pink: '#f06bb4',
-  mono: '#c9c9d1',
-}
+import {
+  COLOR_GLOW,
+  COLOR_LABEL,
+  COLOR_ORDER,
+  COLOR_SWATCH,
+  addLocalColorSortMeta,
+  enrichLocalClipsColorMeta,
+  sortClipsByColor,
+} from '../web/packs'
 
 type Props = {
   excluded: string[]
@@ -35,9 +20,11 @@ type Props = {
   onPick: (clip: Clip) => void
   onClips: (clips: Clip[]) => void
   onManage?: () => void
+  /** Bump to force a reload of clips/boards from storage. */
+  refreshKey?: number
 }
 
-/** Right studio panel: source filter, color dots, upload, and 9:16 clip grid for swapping shots. */
+/** Right studio panel: source filter, color sorting, upload, and 9:16 clip grid for swapping shots. */
 export default function MediaPanel({
   excluded,
   playingClip,
@@ -46,12 +33,15 @@ export default function MediaPanel({
   onPick,
   onClips,
   onManage,
+  refreshKey = 0,
 }: Props) {
   const [clips, setClips] = useState<Clip[]>([])
   const [boards, setBoards] = useState<Board[]>([])
   const [source, setSource] = useState('all')
   const [color, setColor] = useState<ClipColor | null>(null)
   const [usage, setUsage] = useState<'all' | 'in-use' | 'unused'>('all')
+  const [sortMode, setSortMode] = useState<'recent' | 'color'>('recent')
+  const [colorMetaVersion, setColorMetaVersion] = useState(0)
   const [colorMenuOpen, setColorMenuOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -69,7 +59,18 @@ export default function MediaPanel({
 
   useEffect(() => {
     void reload()
-  }, [])
+  }, [refreshKey])
+
+  useEffect(() => {
+    if (sortMode !== 'color' || !clips.length) return
+    let active = true
+    void enrichLocalClipsColorMeta(clips).then(() => {
+      if (active) setColorMetaVersion((v) => v + 1)
+    })
+    return () => {
+      active = false
+    }
+  }, [sortMode, clips])
 
   const packs = [...new Set(clips.map((c) => c.pack_tag))].sort()
   const board = boards.find((b) => `board:${b.id}` === source)
@@ -82,13 +83,17 @@ export default function MediaPanel({
   const left = new Set(excluded)
   const inUseCount = inSource.filter((c) => !left.has(c.id)).length
   const unusedCount = inSource.length - inUseCount
-  const shown = inSource.filter((c) => {
+  const filtered = inSource.filter((c) => {
     if (color && c.color !== color) return false
     if (usage === 'in-use') return !left.has(c.id)
     if (usage === 'unused') return left.has(c.id)
     return true
   })
-  const availableColors = COLORS.filter((name) => inSource.some((c) => c.color === name))
+  const shown = useMemo(
+    () => (sortMode === 'color' ? sortClipsByColor(addLocalColorSortMeta(filtered)) : filtered),
+    [sortMode, filtered, colorMetaVersion],
+  )
+  const availableColors = COLOR_ORDER.filter((name) => inSource.some((c) => c.color === name))
   const sourceLabel =
     source === 'all'
       ? 'all footage'
@@ -98,14 +103,17 @@ export default function MediaPanel({
           ? board.name
           : 'all footage'
   const mosaic = inSource.slice(0, 4)
-  const groupMap = new Map<string, Clip[]>()
-  for (const clip of shown) {
-    const key = clip.pack_tag || 'clips'
-    const list = groupMap.get(key)
-    if (list) list.push(clip)
-    else groupMap.set(key, [clip])
-  }
-  const groups = [...groupMap.entries()]
+  const groups: Array<[string, Clip[]]> = useMemo(() => {
+    if (sortMode === 'color') return [['color spectrum', shown]]
+    const groupMap = new Map<string, Clip[]>()
+    for (const clip of shown) {
+      const key = clip.pack_tag || 'clips'
+      const list = groupMap.get(key)
+      if (list) list.push(clip)
+      else groupMap.set(key, [clip])
+    }
+    return [...groupMap.entries()]
+  }, [sortMode, shown])
 
   function useSource(next: string) {
     setSource(next)
@@ -139,11 +147,13 @@ export default function MediaPanel({
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <span className="text-[10px] font-semibold tracking-[0.22em] text-white/60 uppercase">Media</span>
-        <span className="text-[11px] text-white/35 tabular-nums">
-          {inSource.length} {inSource.length === 1 ? 'clip' : 'clips'}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-semibold tracking-[0.22em] text-white/60 uppercase">Media</span>
+          <span className="text-[10.5px] text-white/35 tabular-nums">
+            {inSource.length} {inSource.length === 1 ? 'clip' : 'clips'}
+          </span>
+        </div>
       </div>
 
       {/* Collection / Source Selector */}
@@ -206,7 +216,7 @@ export default function MediaPanel({
         <input
           ref={inputRef}
           type="file"
-          accept=".mp4,.mov"
+          accept=".mp4,.mov,.webm"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -233,11 +243,11 @@ export default function MediaPanel({
           }`}
         >
           {color ? (
-            <span className="size-2.5 rounded-full border border-white/25" style={{ background: SWATCH[color] }} />
+            <span className="size-2.5 rounded-full border border-white/25" style={{ background: COLOR_SWATCH[color] }} />
           ) : (
             <Layers size={12} className="text-white/70" aria-hidden />
           )}
-          <span className="lowercase">{color ?? 'all'}</span>
+          <span className="lowercase">{color ? COLOR_LABEL[color] : 'all'}</span>
           <ChevronDown size={11} className="text-white/50" aria-hidden />
         </button>
         <div className="flex items-center gap-2.5">
@@ -268,6 +278,32 @@ export default function MediaPanel({
         </div>
       </div>
 
+      {/* Sort toggle */}
+      <div
+        role="group"
+        aria-label="Sort clips"
+        className="flex rounded-full border border-white/[0.08] bg-[#0f0f0f] p-[2px]"
+      >
+        {(
+          [
+            ['recent', 'Recent'],
+            ['color', 'Color spectrum'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={sortMode === id}
+            onClick={() => setSortMode(id)}
+            className={`flex-1 rounded-full px-2 py-1 text-[9px] font-semibold tracking-[0.1em] uppercase transition ${
+              sortMode === id ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Collapsible Color Swatch Filter Tray */}
       {colorMenuOpen && availableColors.length > 1 && (
         <div
@@ -293,7 +329,8 @@ export default function MediaPanel({
             <button
               key={name}
               type="button"
-              aria-label={`Filter by ${name}`}
+              aria-label={`Filter by ${COLOR_LABEL[name]}`}
+              title={COLOR_LABEL[name]}
               aria-pressed={color === name}
               onClick={() => {
                 setColor(color === name ? null : name)
@@ -304,8 +341,8 @@ export default function MediaPanel({
               }`}
               style={
                 color === name
-                  ? { background: SWATCH[name], boxShadow: `0 0 10px -1px ${GLOW[name]}` }
-                  : { background: SWATCH[name] }
+                  ? { background: COLOR_SWATCH[name], boxShadow: `0 0 10px -1px ${COLOR_GLOW[name]}` }
+                  : { background: COLOR_SWATCH[name] }
               }
             />
           ))}
@@ -330,12 +367,23 @@ export default function MediaPanel({
           {groups.map(([groupName, items]) => (
             <section key={groupName}>
               <div className="mb-2 flex items-center gap-2">
-                <img
-                  src={thumbUrl(items[0].id)}
-                  alt=""
-                  loading="lazy"
-                  className="size-[18px] shrink-0 rounded-full object-cover ring-1 ring-white/10"
-                />
+                {sortMode === 'color' ? (
+                  <span
+                    aria-hidden
+                    className="h-[5px] w-7 shrink-0 rounded-full"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #f5484d, #f2853a, #e8c33d, #3ecf74, #38c5bb, #4f8dff, #a05ce8, #f06bb4, #f2f2f2)',
+                    }}
+                  />
+                ) : (
+                  <img
+                    src={thumbUrl(items[0].id)}
+                    alt=""
+                    loading="lazy"
+                    className="size-[18px] shrink-0 rounded-full object-cover ring-1 ring-white/10"
+                  />
+                )}
                 <span className="truncate text-[11.5px] font-medium text-white/85">{groupName}</span>
                 <span className="text-[10.5px] text-white/35 tabular-nums">{items.length}</span>
               </div>
@@ -373,6 +421,48 @@ export default function MediaPanel({
                         loading="lazy"
                         className="size-full object-cover transition duration-200 group-hover:scale-105"
                       />
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Delete ${clip.name}`}
+                        title={`Delete ${clip.name}`}
+                        onClick={async (e) => {
+                          e.stopPropagation()
+                          try {
+                            await deleteClip(clip.id)
+                            if (left.has(clip.id)) onExcluded(excluded.filter((id) => id !== clip.id))
+                            await reload()
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : String(err))
+                          }
+                        }}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            try {
+                              await deleteClip(clip.id)
+                              if (left.has(clip.id)) onExcluded(excluded.filter((id) => id !== clip.id))
+                              await reload()
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : String(err))
+                            }
+                          }
+                        }}
+                        className="absolute top-1.5 right-1.5 flex size-[22px] items-center justify-center rounded-full bg-black/65 text-white/75 opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-red-500/85 hover:text-white focus-visible:opacity-100"
+                      >
+                        <Trash2 size={11} aria-hidden />
+                      </span>
+                      {sortMode === 'color' && (
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute bottom-2 left-1.5 size-2.5 rounded-full border border-white/30"
+                          style={{
+                            background: COLOR_SWATCH[clip.color],
+                            boxShadow: `0 0 8px -1px ${COLOR_GLOW[clip.color]}`,
+                          }}
+                        />
+                      )}
                       <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] font-semibold text-white/90 tabular-nums backdrop-blur-[2px]">
                         {Math.max(1, Math.round(clip.duration))}s
                       </span>
@@ -402,7 +492,7 @@ export default function MediaPanel({
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.10] bg-white/[0.02] px-4 text-center">
           <Upload size={20} className="mb-2 text-white/35" aria-hidden />
           <p className="text-xs font-medium text-white/70">No clips yet</p>
-          <p className="mt-1 text-[11px] text-white/40">Upload MP4 or MOV footage to fill your beat cuts.</p>
+          <p className="mt-1 text-[11px] text-white/40">Upload MP4, MOV, or WebM footage to fill your beat cuts.</p>
           <button
             type="button"
             onClick={() => inputRef.current?.click()}

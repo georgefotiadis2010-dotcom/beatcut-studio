@@ -13,6 +13,7 @@ export type ShotEdit = {
   reverse?: boolean
   freeze?: boolean
   filter?: VideoFilter
+  pan_x?: number
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000

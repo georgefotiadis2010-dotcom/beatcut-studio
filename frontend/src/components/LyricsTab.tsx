@@ -4,26 +4,24 @@ import {
   FileUp,
   LoaderCircle,
   Mic,
-  Play,
+  Pencil,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
-  audioUrl,
   IN_BROWSER,
   saveLyrics,
   transcribe,
   type Lyrics,
   type Project,
   type WhisperModel,
-  type Word,
 } from '../api'
-import { alignKnownLyrics, alignPlainLyrics, exportLrc, exportSrt, importLyrics, spreadWords } from '../lyrics'
+import { alignKnownLyrics, alignPlainLyrics, exportLrc, exportSrt, groupLyricPhrases, importLyrics } from '../lyrics'
 import WordTimeline from './WordTimeline'
 import { formatTime, type Trim } from '../trim'
-import { cancelTranscription, type BrowserWhisperModel, type LyricsProgress } from '../web/lyrics'
+import { cancelTranscription, type LyricsProgress } from '../web/lyrics'
 
 const SECONDARY_BTN =
   'flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-2 text-[10px] font-semibold tracking-[0.10em] text-white/75 uppercase transition hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-40'
@@ -31,9 +29,6 @@ const SECONDARY_BTN =
 const MICRO_BTN =
   'flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[9.5px] font-semibold tracking-[0.08em] text-white/60 uppercase transition hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-white disabled:cursor-not-allowed disabled:opacity-35'
 
-const NUDGE = 0.05
-const NUDGE_FAST = 0.2
-const MIN_WORD = 0.05
 const MAX_UNDO = 20
 
 const PHASE_LABELS: Record<LyricsProgress['phase'], string> = {
@@ -77,156 +72,6 @@ function Switch({
   )
 }
 
-type NudgeProps = { label: string; value: number; onNudge: (by: number) => void }
-
-function Nudge({ label, value, onNudge }: NudgeProps) {
-  const button =
-    'flex size-5 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.04] text-[11px] text-white/75 transition hover:border-white/[0.18] hover:bg-white/[0.08] hover:text-white'
-  return (
-    <span className="flex items-center gap-1.5 text-[11px]">
-      <span className="w-8 text-[10px] tracking-[0.06em] text-white/40 uppercase">{label}</span>
-      <button
-        type="button"
-        aria-label={`${label} earlier`}
-        title="Click −0.05s · Shift+click −0.20s"
-        className={button}
-        onClick={(e) => onNudge(e.shiftKey ? -NUDGE_FAST : -NUDGE)}
-      >
-        −
-      </button>
-      <span className="w-12 text-center font-mono text-[11px] text-white/85 tabular-nums">
-        {value.toFixed(2)}s
-      </span>
-      <button
-        type="button"
-        aria-label={`${label} later`}
-        title="Click +0.05s · Shift+click +0.20s"
-        className={button}
-        onClick={(e) => onNudge(e.shiftKey ? NUDGE_FAST : NUDGE)}
-      >
-        +
-      </button>
-    </span>
-  )
-}
-
-type RowProps = {
-  word: Word
-  open: boolean
-  inputRef: (el: HTMLInputElement | null) => void
-  onOpen: () => void
-  onCommit: (text: string) => void
-  onTime: (start: number, end: number) => void
-  onPlay: () => void
-  onNavigate: (delta: number) => void
-}
-
-function WordRow({
-  word,
-  open,
-  inputRef,
-  onOpen,
-  onCommit,
-  onTime,
-  onPlay,
-  onNavigate,
-}: RowProps) {
-  const [text, setText] = useState(word.word)
-  const [focused, setFocused] = useState(false)
-  const handledByKey = useRef(false)
-
-  useEffect(() => {
-    if (!focused) setText(word.word)
-  }, [word.word, focused])
-
-  return (
-    <li
-      className={`rounded-lg px-2 transition ${
-        open
-          ? 'bg-white/[0.06] ring-1 ring-white/[0.10]'
-          : 'focus-within:bg-white/[0.05] hover:bg-white/[0.04]'
-      }`}
-    >
-      <div className="group flex items-center gap-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={`Change timing of "${word.word}"`}
-          title="Adjust timing"
-          onClick={onOpen}
-          className={`w-11 shrink-0 text-left font-mono text-[10px] tabular-nums transition hover:text-white ${
-            open ? 'text-white' : 'text-white/35'
-          }`}
-        >
-          {formatTime(word.start)}
-        </button>
-        <input
-          ref={inputRef}
-          aria-label={`Word at ${formatTime(word.start)}`}
-          className="min-w-0 flex-1 bg-transparent py-1.5 text-[13px] text-white/90 outline-none placeholder:text-white/25"
-          value={text}
-          spellCheck
-          onFocus={() => {
-            handledByKey.current = false
-            setFocused(true)
-          }}
-          onChange={(e) => {
-            handledByKey.current = false
-            setText(e.target.value)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              handledByKey.current = true
-              if (text.trim() !== word.word) onCommit(text)
-              onNavigate(e.shiftKey ? -1 : 1)
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              handledByKey.current = true
-              setText(word.word)
-              e.currentTarget.blur()
-            }
-          }}
-          onBlur={() => {
-            setFocused(false)
-            if (!handledByKey.current && text.trim() !== word.word) onCommit(text)
-            handledByKey.current = false
-          }}
-        />
-        <button
-          type="button"
-          aria-label={`Delete "${word.word}"`}
-          title="Delete word"
-          className="rounded p-1 text-white/40 opacity-0 transition group-hover:opacity-100 hover:bg-white/[0.06] hover:text-white focus-visible:opacity-100"
-          onClick={() => onCommit('')}
-        >
-          <X size={13} aria-hidden />
-        </button>
-      </div>
-      {open && (
-        <div className="flex items-center gap-3 pb-2.5 pl-0.5 pt-1 text-xs">
-          <button
-            type="button"
-            aria-label={`Play "${word.word}"`}
-            title="Preview word"
-            onClick={onPlay}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.04] text-white/80 transition hover:border-white/[0.20] hover:bg-white/[0.10] hover:text-white"
-          >
-            <Play size={11} aria-hidden />
-          </button>
-          <div className="space-y-1">
-            <Nudge label="Start" value={word.start} onNudge={(by) => onTime(word.start + by, word.end)} />
-            <Nudge label="End" value={word.end} onNudge={(by) => onTime(word.start, word.end + by)} />
-          </div>
-          <span className="ml-auto font-mono text-[9.5px] text-white/30 tabular-nums">
-            {(word.end - word.start).toFixed(2)}s
-          </span>
-        </div>
-      )}
-    </li>
-  )
-}
-
 function downloadFile(name: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
@@ -239,22 +84,26 @@ function downloadFile(name: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-type Props = { project: Project; trim: Trim; onChange?: (lyrics: Lyrics) => void }
+type Props = {
+  project: Project
+  trim: Trim
+  /** The decoded song, shared with the studio's own player. */
+  buffer: AudioBuffer | null
+  /** Called as the word timeline opens, so the studio can stop playing. */
+  onEdit?: () => void
+  onChange?: (lyrics: Lyrics) => void
+}
 
-export default function LyricsTab({ project, trim, onChange }: Props) {
+export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: Props) {
   const [lyrics, setLyrics] = useState<Lyrics | null>(project.lyrics ?? null)
   const [undoStack, setUndoStack] = useState<(Lyrics | null)[]>([])
-  const [model, setModel] = useState<BrowserWhisperModel | 'medium'>('small')
+  const [model, setModel] = useState<WhisperModel>('accurate')
   const [wholeSong, setWholeSong] = useState(true)
-  const [openWord, setOpenWord] = useState<number | null>(null)
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const [pasteWholeSong, setPasteWholeSong] = useState(false)
-  const [timelineOpen, setTimelineOpen] = useState(false)
-  const audio = useRef<HTMLAudioElement | null>(null)
-  const stopTimer = useRef(0)
-  const pendingMeta = useRef<(() => void) | null>(null)
-  const rowInputs = useRef<Map<number, HTMLInputElement>>(new Map())
+  /** The word timeline when open, and the word it opens on. */
+  const [timeline, setTimeline] = useState<{ word: number | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [progressInfo, setProgressInfo] = useState<LyricsProgress>({
     phase: 'decode',
@@ -274,42 +123,33 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     lyrics.words.length > 0 &&
     (lyrics.trim_start > trim.start + 0.01 || lyrics.trim_end < trim.end - 0.01)
 
-  /** Seconds from the start of the section to where the lyrics' own times begin. */
-  const shift = lyrics ? lyrics.trim_start - trim.start : 0
-  const sectionLen = trim.end - trim.start
-  const visible = (lyrics?.words ?? [])
-    .map((word, index) => ({
-      word: { ...word, start: word.start + shift, end: word.end + shift },
-      index,
-    }))
-    .filter(({ word }) => word.end > 0.01 && word.start < sectionLen - 0.01)
+  const editing = timeline !== null
+  useEffect(() => {
+    if (editing) onEdit?.()
+    // Only the moment it opens matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing])
+
+  // The words in this section, kept in lines so they can be read like lyrics.
+  const lines = useMemo(() => {
+    if (!lyrics) return []
+    const from = trim.start - lyrics.trim_start
+    const to = trim.end - lyrics.trim_start
+    let index = 0
+    return groupLyricPhrases(lyrics.words)
+      .map((line) => line.map((word) => ({ word, index: index++ })))
+      .map((line) => line.filter(({ word }) => word.end > from + 0.01 && word.start < to - 0.01))
+      .filter((line) => line.length)
+  }, [lyrics, trim.start, trim.end])
+  const count = lines.reduce((sum, line) => sum + line.length, 0)
 
   // Reset local editor state cleanly when switching projects.
   useEffect(() => {
     setLyrics(project.lyrics ?? null)
     setUndoStack([])
-    setOpenWord(null)
+    setTimeline(null)
     setError(null)
-    clearTimeout(stopTimer.current)
-    if (pendingMeta.current && audio.current) {
-      audio.current.removeEventListener('loadedmetadata', pendingMeta.current)
-      pendingMeta.current = null
-    }
-    audio.current?.pause()
-    audio.current = null
   }, [project.id])
-
-  useEffect(
-    () => () => {
-      clearTimeout(stopTimer.current)
-      if (pendingMeta.current && audio.current) {
-        audio.current.removeEventListener('loadedmetadata', pendingMeta.current)
-        pendingMeta.current = null
-      }
-      audio.current?.pause()
-    },
-    [],
-  )
 
   // Listen to both legacy string step events and structured progress events.
   useEffect(() => {
@@ -343,32 +183,6 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  /** Play one word from the song, with its times counted from the section start. */
-  function play(word: Word) {
-    const player = (audio.current ??= new Audio(audioUrl(project.id)))
-    clearTimeout(stopTimer.current)
-    if (pendingMeta.current) {
-      player.removeEventListener('loadedmetadata', pendingMeta.current)
-      pendingMeta.current = null
-    }
-    const startAt = Math.max(0, trim.start + word.start)
-    const durationMs = Math.max(80, (word.end - word.start) * 1000)
-    const startPlayback = () => {
-      pendingMeta.current = null
-      player.currentTime = startAt
-      player.play().then(() => {
-        stopTimer.current = window.setTimeout(() => player.pause(), durationMs)
-      }, fail)
-    }
-    if (player.readyState >= 1) {
-      startPlayback()
-    } else {
-      pendingMeta.current = startPlayback
-      player.addEventListener('loadedmetadata', startPlayback, { once: true })
-      player.load()
-    }
-  }
-
   function commitLyrics(next: Lyrics, pushUndo = true) {
     if (pushUndo) {
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), lyrics])
@@ -388,49 +202,7 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
       trim_end: trim.end,
       edited: true,
     }
-    setOpenWord(null)
     commitLyrics(target, false)
-  }
-
-  function retime(index: number, start: number, end: number) {
-    if (!lyrics) return
-    const { words } = lyrics
-    const earliest = index > 0 ? words[index - 1].start + MIN_WORD : 0
-    const latest = words[index + 1]?.start ?? lyrics.trim_end - lyrics.trim_start
-    const round = (n: number) => Math.round(n * 1000) / 1000
-    const from = Math.max(earliest, Math.min(start, latest - MIN_WORD))
-    const to = Math.min(latest, Math.max(end, from + MIN_WORD))
-    if (to - from < MIN_WORD / 2) return
-    // A word can't still be on when the next one starts.
-    const next = words.map((w, i) =>
-      i === index
-        ? { ...w, start: round(from), end: round(to) }
-        : i === index - 1
-          ? { ...w, end: Math.max(round(w.start + 0.001), Math.min(w.end, round(from))) }
-          : w,
-    )
-    commitLyrics({ ...lyrics, words: next, edited: true })
-  }
-
-  function replaceWord(index: number, text: string) {
-    if (!lyrics) return
-    const old = lyrics.words[index]
-    if (!old) return
-    // Typing several words splits the original word's time between them smoothly.
-    const words = lyrics.words.toSpliced(index, 1, ...spreadWords(text, old.start, old.end))
-    if (!text.trim() && openWord === index) setOpenWord(null)
-    commitLyrics({ ...lyrics, words, edited: true })
-  }
-
-  function navigateFrom(visiblePos: number, delta: number) {
-    const nextItem = visible[visiblePos + delta]
-    if (!nextItem) {
-      rowInputs.current.get(visible[visiblePos]?.index ?? -1)?.blur()
-      return
-    }
-    const el = rowInputs.current.get(nextItem.index)
-    el?.focus()
-    el?.select()
   }
 
   const confirmReplace = () =>
@@ -442,13 +214,11 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     setError(null)
     setProgressInfo({ phase: IN_BROWSER ? 'decode' : 'transcribe', progress: 0, step: IN_BROWSER ? 'Decoding audio…' : 'Transcribing…' })
     try {
-      const selected = (IN_BROWSER ? model : model === 'tiny' ? 'small' : model) as WhisperModel
-      const next = await transcribe(project.id, selected, wholeSong)
+      const next = await transcribe(project.id, model, wholeSong)
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), lyrics])
       setLyrics(next)
       onChange?.(next)
-      setOpenWord(null)
-      if (next.words.length) setTimelineOpen(true)
+      if (next.words.length) setTimeline({ word: null })
     } catch (e) {
       fail(e)
     } finally {
@@ -460,7 +230,6 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
     try {
       const imported = importLyrics(file.name, await file.text(), trim, project.duration_sec)
       if (!confirmReplace()) return
-      setOpenWord(null)
       commitLyrics(imported)
     } catch (e) {
       fail(e)
@@ -483,8 +252,7 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
       step: IN_BROWSER ? 'Decoding audio…' : 'Listening for the pasted words…',
     })
     try {
-      const selected = (IN_BROWSER ? model : model === 'tiny' ? 'small' : model) as WhisperModel
-      const heard = await transcribe(project.id, selected, pasteWholeSong)
+      const heard = await transcribe(project.id, model, pasteWholeSong)
       const length = end - start
       const heardWords =
         heard.trim_start === start
@@ -501,21 +269,19 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         setError('Those lyrics could not be timed to this song.')
         return
       }
-      setOpenWord(null)
       setPasteOpen(false)
       commitLyrics({ words, trim_start: start, trim_end: end, edited: true })
-      setTimelineOpen(true)
+      setTimeline({ word: null })
     } catch (e) {
       const fallback = alignPlainLyrics(pasteText, start, end)
       if (!fallback.length) {
         fail(e)
         return
       }
-      setOpenWord(null)
       setPasteOpen(false)
       commitLyrics({ words: fallback, trim_start: start, trim_end: end, edited: true })
       setError('The song could not be heard clearly, so the pasted words were spread across the section. Open the timeline to place them.')
-      setTimelineOpen(true)
+      setTimeline({ word: null })
     } finally {
       setBusy(false)
     }
@@ -524,7 +290,6 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
   function clearLyrics() {
     if (!lyrics || lyrics.words.length === 0) return
     if (!window.confirm('Clear all lyrics for this song?')) return
-    setOpenWord(null)
     commitLyrics({ words: [], trim_start: trim.start, trim_end: trim.end, edited: true })
   }
 
@@ -566,26 +331,16 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         <select
           aria-label="Transcription quality"
           className="rounded-lg border border-white/[0.08] bg-[#0a0a0b] px-2.5 text-[11px] text-white/85 transition focus:border-white/30 focus:outline-none disabled:opacity-40"
-          value={IN_BROWSER ? model : model === 'tiny' ? 'small' : model}
+          value={model}
           disabled={busy}
-          onChange={(e) => setModel(e.target.value as BrowserWhisperModel | 'medium')}
+          onChange={(e) => setModel(e.target.value as WhisperModel)}
         >
-          {IN_BROWSER && (
-            <option value="tiny" className="bg-[#0a0a0b] text-white">
-              Tiny · Fastest
-            </option>
-          )}
-          <option value="base" className="bg-[#0a0a0b] text-white">
-            Base · Balanced
+          <option value="accurate" className="bg-[#0a0a0b] text-white">
+            Most accurate
           </option>
-          <option value="small" className="bg-[#0a0a0b] text-white">
-            Small · Accurate
+          <option value="fast" className="bg-[#0a0a0b] text-white">
+            Faster
           </option>
-          {!IN_BROWSER && (
-            <option value="medium" className="bg-[#0a0a0b] text-white">
-              Medium · Most accurate
-            </option>
-          )}
         </select>
       </div>
 
@@ -607,15 +362,13 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
               )}
             </span>
             <span className="font-mono text-[10px] text-white/60 tabular-nums">
-              {IN_BROWSER ? `${Math.round(progressInfo.progress)}%` : '…'}
+              {Math.round(progressInfo.progress)}%
             </span>
           </div>
           <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
             <div
-              className={`h-full rounded-full bg-white transition-all duration-300 ${
-                !IN_BROWSER ? 'w-1/2 animate-pulse' : ''
-              }`}
-              style={IN_BROWSER ? { width: `${Math.max(4, Math.min(100, progressInfo.progress))}%` } : undefined}
+              className="h-full rounded-full bg-white transition-all duration-300"
+              style={{ width: `${Math.max(4, Math.min(100, progressInfo.progress))}%` }}
             />
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -766,7 +519,7 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/[0.08] pt-3">
           <div className="flex items-center gap-1.5">
             <span className="text-[9px] font-semibold tracking-[0.22em] text-white/45 uppercase tabular-nums">
-              {visible.length} {visible.length === 1 ? 'word' : 'words'}
+              {count} {count === 1 ? 'word' : 'words'}
             </span>
             {lyrics?.edited && (
               <span className="rounded border border-white/[0.10] bg-white/[0.04] px-1.5 py-0.5 text-[8px] font-semibold tracking-[0.12em] text-white/50 uppercase">
@@ -825,46 +578,42 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
         </div>
       )}
 
-      {visible.length > 0 && lyrics && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => setTimelineOpen(true)}
-          className="flex w-full items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-[10.5px] font-semibold tracking-[0.12em] text-white uppercase transition hover:border-white/25 hover:bg-white/[0.08] disabled:opacity-40"
-        >
-          Open word timeline
-        </button>
-      )}
-
-      {/* Editable word list */}
-      {visible.length > 0 && (
-        <fieldset disabled={busy} className="space-y-1 disabled:opacity-40">
-          <ol className="-mx-2 space-y-0.5">
-            {visible.map(({ word, index }, visiblePos) => (
-              <WordRow
-                key={index}
-                word={word}
-                open={openWord === index}
-                inputRef={(el) => {
-                  if (el) rowInputs.current.set(index, el)
-                  else rowInputs.current.delete(index)
-                }}
-                onOpen={() => setOpenWord(openWord === index ? null : index)}
-                onCommit={(text) => replaceWord(index, text)}
-                onTime={(start, end) => retime(index, start - shift, end - shift)}
-                onPlay={() => play(word)}
-                onNavigate={(delta) => navigateFrom(visiblePos, delta)}
-              />
+      {count > 0 && (
+        <>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setTimeline({ word: null })}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#ececec] text-[14px] font-semibold text-black transition-colors hover:bg-white disabled:opacity-40"
+          >
+            <Pencil size={14} aria-hidden /> Edit words and timing
+          </button>
+          <div className={busy ? 'pointer-events-none opacity-40' : ''}>
+            {lines.map((line) => (
+              <p key={line[0].index} className="flex gap-3 py-[3px] text-[15px] leading-snug">
+                <span className="w-11 shrink-0 pt-[3px] text-[11px] text-white/45 tabular-nums">
+                  {formatTime(line[0].word.start + (lyrics?.trim_start ?? 0) - trim.start)}
+                </span>
+                <span className="min-w-0">
+                  {line.map(({ word, index }) => (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setTimeline({ word: index })}
+                      className="rounded px-[3px] text-white/90 transition-colors hover:bg-white/[0.14] hover:text-white"
+                    >
+                      {word.word}
+                    </button>
+                  ))}
+                </span>
+              </p>
             ))}
-          </ol>
-          <p className="pt-1 text-center text-[9.5px] tracking-[0.06em] text-white/30">
-            Click timestamp to nudge · Enter moves to next word · Space splits words
-          </p>
-        </fieldset>
+          </div>
+        </>
       )}
 
       {/* Empty state */}
-      {!busy && visible.length === 0 && (
+      {!busy && count === 0 && (
         <div className="rounded-xl border border-dashed border-white/[0.10] bg-white/[0.02] px-4 py-7 text-center">
           <p className="text-[12px] font-medium text-white/65">
             {lyrics?.words.length
@@ -878,14 +627,16 @@ export default function LyricsTab({ project, trim, onChange }: Props) {
           </p>
         </div>
       )}
-      {timelineOpen && lyrics && (
+      {timeline && lyrics && (
         <WordTimeline
-          projectId={project.id}
+          buffer={buffer}
           lyrics={lyrics}
-          onClose={() => setTimelineOpen(false)}
+          range={trim}
+          openAt={timeline.word}
+          onClose={() => setTimeline(null)}
           onSave={(next) => {
             commitLyrics(next)
-            setTimelineOpen(false)
+            setTimeline(null)
           }}
         />
       )}

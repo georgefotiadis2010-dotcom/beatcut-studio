@@ -1,5 +1,5 @@
 import { Bookmark, Check, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   addBoard,
   deleteBoard,
@@ -13,30 +13,16 @@ import {
   type Clip,
   type ClipColor,
 } from '../api'
+import {
+  COLOR_GLOW,
+  COLOR_LABEL,
+  COLOR_ORDER,
+  COLOR_SWATCH,
+  addLocalColorSortMeta,
+  enrichLocalClipsColorMeta,
+  sortClipsByColor,
+} from '../web/packs'
 import FileDrop from './FileDrop'
-
-const COLORS: Record<ClipColor, string> = {
-  red: '#f5484d',
-  orange: '#f2853a',
-  yellow: '#e8c33d',
-  green: '#3ecf74',
-  teal: '#38c5bb',
-  blue: '#4f8dff',
-  purple: '#a05ce8',
-  pink: '#f06bb4',
-  mono: 'linear-gradient(135deg, #f2f2f2 0 50%, #2a2a2e 50% 100%)',
-}
-const GLOW: Record<ClipColor, string> = {
-  red: '#f5484d',
-  orange: '#f2853a',
-  yellow: '#e8c33d',
-  green: '#3ecf74',
-  teal: '#38c5bb',
-  blue: '#4f8dff',
-  purple: '#a05ce8',
-  pink: '#f06bb4',
-  mono: '#c9c9d1',
-}
 
 type Props = {
   active: boolean
@@ -49,6 +35,8 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [filter, setFilter] = useState<string | null>(null)
   const [color, setColor] = useState<ClipColor | null>(null)
+  const [sortMode, setSortMode] = useState<'recent' | 'color'>('recent')
+  const [colorMetaVersion, setColorMetaVersion] = useState(0)
   const [boards, setBoards] = useState<Board[]>([])
   /** The board being viewed and saved to. */
   const [boardId, setBoardId] = useState<string | null>(null)
@@ -77,6 +65,17 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
     }
   }, [active])
 
+  useEffect(() => {
+    if (sortMode !== 'color' || !clips?.length) return
+    let current = true
+    void enrichLocalClipsColorMeta(clips).then(() => {
+      if (current) setColorMetaVersion((v) => v + 1)
+    })
+    return () => {
+      current = false
+    }
+  }, [sortMode, clips])
+
   const tags = [...new Set((clips ?? []).map((c) => c.pack_tag))].sort()
   // The filtered pack disappears when its last clip is deleted.
   const activeFilter = filter && tags.includes(filter) ? filter : null
@@ -84,9 +83,13 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
   const inView = (clips ?? []).filter(
     (c) => (!activeFilter || c.pack_tag === activeFilter) && (!viewingBoard || !board || board.clips.includes(c.id)),
   )
-  const colors = (Object.keys(COLORS) as ClipColor[]).filter((name) => inView.some((c) => c.color === name))
+  const colors = COLOR_ORDER.filter((name) => inView.some((c) => c.color === name))
   const activeColor = color && colors.includes(color) ? color : null
-  const shown = inView.filter((c) => !activeColor || c.color === activeColor)
+  const filtered = inView.filter((c) => !activeColor || c.color === activeColor)
+  const shown = useMemo(
+    () => (sortMode === 'color' ? sortClipsByColor(addLocalColorSortMeta(filtered)) : filtered),
+    [sortMode, filtered, colorMetaVersion],
+  )
   const narrowed = shown.length < (clips?.length ?? 0)
 
   const left = new Set(excluded ?? [])
@@ -185,10 +188,10 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
       </label>
 
       <FileDrop
-        accept=".mp4,.mov"
+        accept=".mp4,.mov,.webm"
         multiple
         label={clips?.length ? 'Drop more clips' : 'Drop clips or click to browse'}
-        hint="MP4 or MOV"
+        hint="MP4, MOV, or WebM"
         busy={busy}
         compact={Boolean(clips?.length)}
         onFiles={upload}
@@ -312,19 +315,49 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
         </div>
       )}
 
+      {Boolean(clips?.length) && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[9.5px] font-semibold tracking-[0.2em] text-white/45 uppercase">Sort</span>
+          <div
+            role="group"
+            aria-label="Sort footage"
+            className="flex rounded-full border border-white/[0.08] bg-[#0f0f0f] p-[2px]"
+          >
+            {(
+              [
+                ['recent', 'Recent'],
+                ['color', 'Color spectrum'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={sortMode === id}
+                onClick={() => setSortMode(id)}
+                className={`rounded-full px-2.5 py-1 text-[9.5px] font-semibold tracking-[0.1em] uppercase transition ${
+                  sortMode === id ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {(colors.length > 1 || activeColor) && (
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by color">
           {colors.map((name) => (
             <button
               key={name}
-              aria-label={name === 'mono' ? 'Black and white' : name}
-              title={name === 'mono' ? 'black and white' : name}
+              aria-label={COLOR_LABEL[name]}
+              title={COLOR_LABEL[name]}
               aria-pressed={activeColor === name}
               onClick={() => setColor(activeColor === name ? null : name)}
               style={
                 activeColor === name
-                  ? { background: COLORS[name], boxShadow: `0 0 10px -1px ${GLOW[name]}` }
-                  : { background: COLORS[name] }
+                  ? { background: COLOR_SWATCH[name], boxShadow: `0 0 10px -1px ${COLOR_GLOW[name]}` }
+                  : { background: COLOR_SWATCH[name] }
               }
               className={`size-[18px] rounded-full border transition ${
                 activeColor === name ? 'scale-110 border-white' : 'border-white/15 hover:scale-105'
@@ -408,7 +441,14 @@ export default function FootageTab({ active, excluded, onExcluded }: Props) {
                   />
                 </button>
               )}
-              <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] font-semibold text-white/90 tabular-nums backdrop-blur-[2px]">
+              <span className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[9.5px] font-semibold text-white/90 tabular-nums backdrop-blur-[2px]">
+                {sortMode === 'color' && (
+                  <span
+                    aria-hidden
+                    className="size-2 rounded-full border border-white/25"
+                    style={{ background: COLOR_SWATCH[clip.color] }}
+                  />
+                )}
                 {Math.max(1, Math.round(clip.duration))}s
               </span>
               <button

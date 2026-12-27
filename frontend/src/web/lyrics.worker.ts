@@ -1,5 +1,5 @@
 // Speech recognition in the browser. The model is downloaded once; the song never leaves the device.
-import { pipeline, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers'
+import { pipeline, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers'
 
 export type WorkerModel = 'tiny' | 'base' | 'small'
 type Phase = 'download' | 'init' | 'detect' | 'transcribe' | 'done'
@@ -273,25 +273,32 @@ async function detectLanguage(
   const slice = audio.subarray(start, Math.min(audio.length, start + WINDOW * RATE))
   if (rms(slice) < SILENCE_RMS) return 'en'
 
-  let inputFeatures: ({ dispose?: () => void } & unknown) | null = null
-  let output: ({ tolist(): bigint[][]; dispose?: () => void } & unknown) | null = null
+  let inputFeatures: Tensor | null = null
+  let output: Record<string, Tensor> | null = null
   try {
-    const processed = (await transcriber.processor(slice)) as { input_features: { dispose?: () => void } }
+    const processed = (await transcriber.processor(slice)) as { input_features: Tensor }
     inputFeatures = processed.input_features
     const begin = transcriber.tokenizer.convert_tokens_to_ids(['<|startoftranscript|>'])[0]
-    output = (await transcriber.model.generate({
-      inputs: inputFeatures,
-      decoder_input_ids: [[begin]],
-      max_new_tokens: 1,
-    } as never)) as { tolist(): bigint[][]; dispose?: () => void }
-    const token = transcriber.tokenizer.decode(output.tolist()[0].slice(-1), { skip_special_tokens: false })
-    return /^<\|([a-z]{2,3})\|>$/.exec(token)?.[1] ?? 'en'
+    const model = transcriber.model as unknown as ((inputs: Record<string, unknown>) => Promise<Record<string, Tensor>>) & {
+      generation_config: { lang_to_id?: Record<string, number> }
+    }
+    output = await model({ input_features: inputFeatures, decoder_input_ids: new Tensor('int64', BigInt64Array.of(BigInt(begin)), [1, 1]) })
+    const logits = output.logits.data as Float32Array
+    const ids = Object.entries(model.generation_config.lang_to_id ?? {})
+    if (!ids.length) return 'en'
+    const top = Math.max(...ids.map(([, i]) => logits[logits.length - output!.logits.dims[2] + i]))
+    const odds = ids.map(([t, i]) => [t.slice(2, -2), Math.exp(logits[logits.length - output!.logits.dims[2] + i] - top)] as const)
+    const sum = odds.reduce((a, [, p]) => a + p, 0)
+    const [best, p] = odds.reduce((a, b) => (b[1] > a[1] ? b : a))
+    const english = odds.find(([t]) => t === 'en')?.[1] ?? 0
+    // A wrong language ruins every word, so anything unclear counts as English.
+    return p / sum >= 0.5 && p > 2 * english ? best : 'en'
   } catch (e) {
     console.warn('Language detection failed, defaulting to English', e)
     return 'en'
   } finally {
     inputFeatures?.dispose?.()
-    output?.dispose?.()
+    if (output) for (const t of Object.values(output)) t?.dispose?.()
   }
 }
 

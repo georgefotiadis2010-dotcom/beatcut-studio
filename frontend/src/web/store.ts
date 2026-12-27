@@ -25,6 +25,7 @@ export type Recipe = {
     reverse?: boolean
     freeze?: boolean
     filter?: Style['video_filter']
+    pan_x?: number
   }[]
 }
 export type StoredVideo = {

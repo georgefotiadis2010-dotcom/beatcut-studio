@@ -1,5 +1,5 @@
 // Deciding the cuts, shots and hooks. Shared by the live preview and the browser renderer.
-import type { CaptionStyle, Lyrics, Style, VideoFilter, Word } from './api'
+import type { CaptionStyle, Lyrics, Project, Style, TransitionType, Variation, VideoFilter, Word } from './api'
 import { percentile } from './web/analysis'
 
 export const FPS = 30
@@ -116,6 +116,7 @@ export type ShotPick = {
   reverse?: boolean
   freeze?: boolean
   filter?: VideoFilter
+  pan_x?: number
 }
 
 export function shotsFor(clips: { id: string; duration: number }[], lengths: number[]): ShotPick[] {
@@ -124,5 +125,59 @@ export function shotsFor(clips: { id: string; duration: number }[], lengths: num
     start: Math.round(s.start * 1000) / 1000,
     duration: Math.round(lengths[i] * 1000) / 1000,
     speed: 1,
+  }))
+}
+
+/** 1-click automation: choose optimal pacing/transition/polish settings from BPM and energy curve. */
+export function autoDirect(project: Pick<Project, 'bpm' | 'energy_curve'>, style: Style): Style {
+  const bpm = Number.isFinite(project.bpm) ? project.bpm : 120
+  const curve = project.energy_curve ?? []
+  const avg = curve.length ? curve.reduce((sum, v) => sum + v, 0) / curve.length : 0.5
+  const peak = curve.length ? Math.max(...curve) : 0.7
+  const punchy = peak - avg >= 0.35
+
+  let transition: TransitionType
+  if (bpm >= 134 || (bpm >= 124 && punchy)) transition = 'glitch'
+  else if (bpm >= 120 || punchy) transition = 'flash'
+  else if (bpm >= 98) transition = 'zoom'
+  else transition = 'dip'
+
+  return {
+    ...style,
+    transition,
+    speed_ramp: true,
+    seamless_loop: true,
+    auto_color_match: true,
+    beat_zoom: true,
+  }
+}
+
+/** Keep a winning variation's hook, look, and filter stack while generating `count` fresh cuts. */
+export function iterateFromWinner(
+  winner: Variation,
+  footage: { id: string; duration: number }[],
+  lengths: number[],
+  count: number,
+): Variation[] {
+  const total = Math.max(0, Math.floor(count))
+  if (!total || !footage.length || !lengths.length) return []
+  return Array.from({ length: total }, () => ({
+    hook: winner.hook,
+    look: winner.look,
+    color: winner.color,
+    invert: winner.invert,
+    bars: winner.bars,
+    bar_mode: winner.bar_mode,
+    show: winner.show,
+    filter: winner.filter,
+    dots_size: winner.dots_size,
+    dots_color: winner.dots_color,
+    monitor_scheme: winner.monitor_scheme,
+    phosphor_scheme: winner.phosphor_scheme,
+    phosphor_mode: winner.phosphor_mode,
+    phosphor_density: winner.phosphor_density,
+    filter_intensity: winner.filter_intensity,
+    starred: false,
+    shots: shotsFor(footage, lengths),
   }))
 }

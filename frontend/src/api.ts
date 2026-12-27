@@ -27,7 +27,13 @@ export const IN_BROWSER = import.meta.env.MODE === 'web'
 export type Section = { label: string; start: number; end: number }
 
 /** Times are seconds from the start of the trimmed clip. */
-export type Word = { word: string; start: number; end: number }
+export type Word = {
+  word: string
+  start: number
+  end: number
+  /** How sure the finder was, 0 to 1. Missing once a person has checked the word. */
+  confidence?: number
+}
 
 export type Lyrics = {
   words: Word[]
@@ -38,6 +44,8 @@ export type Lyrics = {
 
 export type CaptionStyle = keyof typeof captions
 
+export type TransitionType = 'none' | 'flash' | 'zoom' | 'glitch' | 'dip'
+
 export type Style = {
   cut_density: '0.5' | '1' | '2' | '4' | 'dynamic'
   hook_text: string
@@ -45,13 +53,19 @@ export type Style = {
   more_hooks: string[]
   hook_size: number
   hook_position: 'top' | 'upper-mid' | 'center'
+  /** Seconds to show the hook before fading out (0 or undefined = full video). */
+  hook_duration?: number
   /** Versions take turns through these. */
   caption_styles: CaptionStyle[]
   show: 'both' | 'lyrics' | 'hook' | 'none'
   text_color: string
   accent: string
   invert?: boolean
+  text_shadow?: boolean
+  /** Subtle shadow strength 0..1 (default 0.35). */
+  text_shadow_amount?: number
   lyric_scale?: number
+  lyric_position?: 'top' | 'center' | 'bottom'
   safe_zone: boolean
   beat_zoom: boolean
   dark_overlay: number
@@ -71,13 +85,17 @@ export type Style = {
   ending_text: string
   ending_seconds: number
   variant_count: number
+  seamless_loop?: boolean
+  transition?: TransitionType
+  speed_ramp?: boolean
+  auto_color_match?: boolean
 }
 
 /** The parts of a style that aren't about one particular song. */
 export type TemplateStyle = Omit<Style, 'hook_text' | 'more_hooks' | 'ending' | 'ending_text'>
 export type Template = { id: string; name: string; style: TemplateStyle }
 
-export type WhisperModel = 'base' | 'small' | 'medium'
+export type WhisperModel = 'accurate' | 'fast'
 
 export type Project = {
   id: string
@@ -116,6 +134,7 @@ export type Variation = {
   phosphor_mode?: PhosphorMode
   phosphor_density?: PhosphorDensity
   filter_intensity?: number
+  starred?: boolean
   shots: {
     clip: string
     start: number
@@ -124,6 +143,7 @@ export type Variation = {
     reverse?: boolean
     freeze?: boolean
     filter?: VideoFilter
+    pan_x?: number
   }[]
 }
 
@@ -181,8 +201,13 @@ export const saveTempo = (id: string, factor: number) =>
 
 export const saveStyle = (id: string, style: Style) =>
   send<Style>('PUT', `/projects/${id}/style`, style)
+/** What the Mac backend calls each choice. */
+const MAC_MODEL: Record<WhisperModel, string> = { accurate: 'small', fast: 'base' }
+
 export const transcribe = (id: string, model: WhisperModel, whole_song: boolean) =>
-  send<Lyrics>('POST', '/lyrics/transcribe', { project_id: id, model, whole_song })
+  send<Lyrics>('POST', '/lyrics/transcribe', {
+    project_id: id, model: IN_BROWSER ? model : MAC_MODEL[model], whole_song,
+  })
 export const saveLyrics = (id: string, { words, trim_start, trim_end }: Lyrics) =>
   send<Lyrics>('POST', '/lyrics/save', { project_id: id, words, trim_start, trim_end })
 

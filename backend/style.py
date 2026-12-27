@@ -22,6 +22,7 @@ class Style(BaseModel):
     more_hooks: list[Annotated[str, Field(max_length=120)]] = Field([], max_length=4)
     hook_size: int = Field(84, ge=48, le=140)  # pixels in the 1080x1920 video
     hook_position: Literal["top", "upper-mid", "center"] = "top"
+    hook_duration: float = Field(0.0, ge=0.0, le=60.0)  # seconds (0 = full video)
 
     # Versions take turns through these.
     caption_styles: list[CaptionStyle] = Field(["blur", "brat", "bold"], min_length=1)
@@ -29,7 +30,10 @@ class Style(BaseModel):
     text_color: str = Field("#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
     accent: str = Field("#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
     invert: bool = False
+    text_shadow: bool = False
+    text_shadow_amount: float = Field(0.35, ge=0.0, le=1.0)
     lyric_scale: float = Field(1.0, ge=0.65, le=1.45)
+    lyric_position: Literal["top", "center", "bottom"] = "center"
     safe_zone: bool = True
 
     beat_zoom: bool = True
@@ -58,6 +62,12 @@ class Style(BaseModel):
     ending_seconds: int = Field(3, ge=2, le=5)
 
     variant_count: int = Field(3, ge=1, le=50)
+
+    # Optional automation & polish settings
+    seamless_loop: bool = False
+    transition: Literal["none", "flash", "zoom", "glitch", "dip"] = "none"
+    speed_ramp: bool = False
+    auto_color_match: bool = False
 
 
 def complete(saved: dict) -> dict:
