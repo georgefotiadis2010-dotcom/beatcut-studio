@@ -135,7 +135,16 @@ export type Variation = {
   phosphor_density?: PhosphorDensity
   filter_intensity?: number
   starred?: boolean
-  shots: { clip: string; start: number; pan_x?: number }[]
+  shots: {
+    clip: string
+    start: number
+    duration?: number
+    speed?: number
+    reverse?: boolean
+    freeze?: boolean
+    filter?: VideoFilter
+    pan_x?: number
+  }[]
 }
 
 export type ProjectSummary = Pick<Project, 'id' | 'name'>

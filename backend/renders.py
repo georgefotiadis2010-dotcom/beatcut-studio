@@ -140,8 +140,15 @@ def start(project: dict, draft: bool = False) -> dict:
     tasks = {}
     saved = project.get("variations") or []
     known = {c["id"] for c in footage}
+    def _custom(item: dict) -> bool:
+        shots = item.get("shots") or []
+        if not shots or not all(shot.get("clip") in known and (shot.get("duration") or 0) > 0.19 for shot in shots):
+            return False
+        return abs(sum(float(shot["duration"]) for shot in shots) - (trim[1] - trim[0])) < 0.08
+
     use_saved = bool(saved) and all(
-        len(item.get("shots", [])) == len(plan) and all(shot["clip"] in known for shot in item["shots"])
+        item.get("shots") and all(shot["clip"] in known for shot in item["shots"])
+        and (len(item.get("shots", [])) == len(plan) or _custom(item))
         for item in saved
     )
     count = len(saved) if use_saved else style["variant_count"]
@@ -152,11 +159,12 @@ def start(project: dict, draft: bool = False) -> dict:
         else:
             hook, look = look_for(style, number)
             slices = engine.pick_slices([c["duration"] for c in footage], lengths, random.Random())
-            shots = [{"clip": footage[i]["id"], "start": round(at, 3)} for i, at in slices]
+            shots = [{"clip": footage[i]["id"], "start": round(at, 3), "duration": round(lengths[n], 3), "speed": 1} for n, (i, at) in enumerate(slices)]
+        shot_plan = [float(shot.get("duration") or plan[i]) for i, shot in enumerate(shots)] if shots and all(shot.get("duration") for shot in shots) else plan
         tasks[number] = {
             "draft": draft,
             "trim": trim,
-            "plan": plan,
+            "plan": shot_plan,
             "words": words,
             "hook": hook if style["show"] in ("both", "hook") else "",
             "look": look,
@@ -188,8 +196,10 @@ def swap(project: dict, number: int, shot: int, clip_id: str) -> dict:
         raise RenderRefused("This video was made before clips could be swapped. Generate it again first.")
     if clip is None or not 0 <= shot < len(recipe["shots"]):
         raise RenderRefused("That clip or shot no longer exists.")
-    room = max(0.0, clip["duration"] - recipe["plan"][shot] - 0.1)
-    recipe["shots"][shot] = {"clip": clip_id, "start": round(random.uniform(0, room), 3)}
+    previous = recipe["shots"][shot]
+    speed = float(previous.get("speed") or 1)
+    room = max(0.0, clip["duration"] - recipe["plan"][shot] * speed - 0.1)
+    recipe["shots"][shot] = {**previous, "clip": clip_id, "start": round(random.uniform(0, room), 3)}
     return _launch(project, {number: recipe})
 
 
@@ -258,7 +268,18 @@ def _render(project: dict, recipe: dict, out: Path, job: dict) -> None:
             [clips.clip_path(store.get_clip(c)) for c in used], plan, captions,
             {
                 "draft": recipe["draft"],
-                "slices": [(used.index(s["clip"]), s["start"]) for s in recipe["shots"]],
+                "slices": [
+                    {
+                        "clip": used.index(s["clip"]),
+                        "start": s["start"],
+                        "speed": s.get("speed") or 1,
+                        "reverse": bool(s.get("reverse")),
+                        "freeze": bool(s.get("freeze")),
+                        "filter": s.get("filter") or style.get("video_filter"),
+                    }
+                    for s in recipe["shots"]
+                ],
+                "video_filter": style.get("video_filter"),
                 "downbeats": recipe["downbeats"],
                 "ending": card,
                 **{key: style[key] for key in ("beat_zoom", "dark_overlay", "bars", "grain", "vignette")},

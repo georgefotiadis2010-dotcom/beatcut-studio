@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { clipUrl, coverUrl, type Project, type Style, type Variation, type Word } from '../api'
 import captions from '../captions.json'
 import { buildBeatPlan, captionWords, endingStart, FPS, toFrames } from '../plan'
+import { shotDurations, shotSpeed, sourceTime } from '../shots'
 import { captionPainter, HEIGHT, makeEndingCard, resolveLook, WIDTH } from '../web/captions'
 import {
   applyColorMatch,
@@ -254,7 +255,8 @@ export default function LivePreview({
     () => buildBeatPlan(project.beats, trim.start, trim.end, style.cut_density, project.energy_curve ?? []),
     [project.beats, project.energy_curve, trim.start, trim.end, style.cut_density],
   )
-  const lengths = useMemo(() => toFrames(plan).map((n) => n / FPS), [plan])
+  const beatLengths = useMemo(() => toFrames(plan).map((n) => n / FPS), [plan])
+  const lengths = useMemo(() => shotDurations(variation.shots, beatLengths), [variation.shots, beatLengths])
   const effectiveTransition = style.transition ?? 'none'
   const effectiveColorMatch = Boolean(style.auto_color_match)
   // Drop shot used for the 0.5x -> 1x speed ramp (mirrors export in web/render.ts)
@@ -290,7 +292,7 @@ export default function LivePreview({
     [usingSample, lookId, trim.end, trim.start, realWords],
   )
   const hook = effectiveShow === 'both' || effectiveShow === 'hook' ? variation.hook : ''
-  const ending = style.ending && project.cover ? endingStart(plan, style.ending_seconds) : null
+  const ending = style.ending && project.cover ? endingStart(lengths, style.ending_seconds) : null
   const shotKey = variation.shots.map((s) => s.clip).join(',')
 
   // Maintain a ping-pong pool of decoded <video> elements (up to 2 per clip when consecutive shots reuse a clip).
@@ -514,18 +516,22 @@ export default function LivePreview({
       // Proactively pre-seek upcoming shot(s) so beat cuts swap cleanly with zero stall or black flash
       if (nextSlot && nextSlot !== activeSlot && variation.shots[nextShot]) {
         const nextPick = variation.shots[nextShot]
-        const tag = `${nextShot}:${nextPick.start.toFixed(3)}`
+        const nextDuration = Number.isFinite(nextSlot.el.duration) && nextSlot.el.duration > 0 ? nextSlot.el.duration : 1
+        const nextWant = sourceTime(nextPick, 0, lengths[nextShot] ?? 1, nextDuration)
+        const tag = `${nextShot}:${nextWant.toFixed(3)}`
         if (nextSlot.preparedFor !== tag) {
           nextSlot.preparedFor = tag
-          requestSeek(nextSlot, nextPick.start, now, 80)
+          requestSeek(nextSlot, nextWant, now, 80)
         }
       }
       if (next2Slot && next2Slot !== activeSlot && next2Slot !== nextSlot && variation.shots[next2Shot]) {
         const next2Pick = variation.shots[next2Shot]
-        const tag = `${next2Shot}:${next2Pick.start.toFixed(3)}`
+        const next2Duration = Number.isFinite(next2Slot.el.duration) && next2Slot.el.duration > 0 ? next2Slot.el.duration : 1
+        const next2Want = sourceTime(next2Pick, 0, lengths[next2Shot] ?? 1, next2Duration)
+        const tag = `${next2Shot}:${next2Want.toFixed(3)}`
         if (next2Slot.preparedFor !== tag) {
           next2Slot.preparedFor = tag
-          requestSeek(next2Slot, next2Pick.start, now, 120)
+          requestSeek(next2Slot, next2Want, now, 120)
         }
       }
 
@@ -537,14 +543,20 @@ export default function LivePreview({
         const filteredCanvas = ensureCanvas(filteredFrameRef)
 
         if (activeSlot && pick) {
-          const want = clampVideoTime(activeSlot.el, pick.start + local + rampOffset(local, shot))
+          const clipDuration = Number.isFinite(activeSlot.el.duration) && activeSlot.el.duration > 0 ? activeSlot.el.duration : 1
+          const want = clampVideoTime(
+            activeSlot.el,
+            sourceTime(pick, local + rampOffset(local, shot), lengths[shot] ?? 1, clipDuration),
+          )
+          const speed = shotSpeed(pick)
+          const scrub = Boolean(pick.freeze || pick.reverse || speed !== 1)
           // Clear preparedFor so if this slot is later reused for a different offset it re-prepares cleanly
           activeSlot.preparedFor = null
-          const wantRate = rampRate(local, shot)
+          const wantRate = pick.freeze || pick.reverse ? 1 : speed * rampRate(local, shot)
           if (Math.abs(activeSlot.el.playbackRate - wantRate) > 0.01) activeSlot.el.playbackRate = wantRate
 
-          if (playing) {
-            requestSeek(activeSlot, want, now, 280)
+          if (playing && !pick.freeze && !pick.reverse) {
+            requestSeek(activeSlot, want, now, scrub ? 80 : 280)
             if (!activeSlot.el.seeking && activeSlot.el.paused && !activeSlot.playPending && activeSlot.el.readyState >= 2) {
               activeSlot.playPending = true
               void activeSlot.el
@@ -586,7 +598,8 @@ export default function LivePreview({
         // Render filtered video layer to filteredCanvas (holding last good raw frame during seeks = zero black flash)
         const fctx = filteredCanvas.getContext('2d', { alpha: false })!
         if (hasRawFrameRef.current) {
-          if (effectiveFilter !== 'none' || effectiveColorMatch) {
+          const shotFilter = resolveVideoFilter(variation.shots[shot]?.filter ?? effectiveFilter)
+          if (shotFilter !== 'none' || effectiveColorMatch) {
             const sc = ensureCanvas(stagingCanvasRef)
             const sctx = sc.getContext('2d', { alpha: false })!
             sctx.drawImage(rawCanvas, 0, 0)
@@ -598,7 +611,7 @@ export default function LivePreview({
               }
               applyColorMatch(sctx, WIDTH, HEIGHT, stats)
             }
-            if (effectiveFilter === 'none') {
+            if (shotFilter === 'none') {
               fctx.drawImage(sc, 0, 0)
             } else {
               if (!processorRef.current) processorRef.current = createFilterProcessor()
@@ -608,7 +621,7 @@ export default function LivePreview({
                 WIDTH,
                 HEIGHT,
                 {
-                  filter: effectiveFilter,
+                  filter: shotFilter,
                   dotsSize: effectiveDotsSize,
                   dotsColorMode: effectiveDotsColor,
                   monitorScheme: effectiveMonitorScheme,

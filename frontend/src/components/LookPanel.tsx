@@ -33,6 +33,18 @@ const LOOKS = Object.entries(captions) as [
   (typeof captions)[CaptionStyle] & { defaultColor?: string; defaultInvert?: boolean; letterSpacing?: string; lower?: boolean },
 ][]
 
+const INTENSITY_FILTERS = new Set<ActiveVideoFilter>([
+  'teal',
+  'golden',
+  'midnight',
+  'matte',
+  'digicam',
+  'vhs',
+  'bw',
+  'film',
+  'phosphor',
+])
+
 export const VIRYL_SWATCHES = ['#ffffff', '#ff5fa2', '#5fd0ff', '#b9ff5f', '#ffd15f', '#c08bff']
 
 const PRESET_HOOKS = [
@@ -89,6 +101,86 @@ function FilterThumbArt({ id }: { id: ActiveVideoFilter }) {
   const sparks: CSSProperties = {
     backgroundImage:
       'radial-gradient(1.1px 1.1px at 34% 72%, rgba(255,232,196,0.92), transparent 100%), radial-gradient(1.3px 1.3px at 49% 60%, rgba(255,198,130,0.88), transparent 100%), radial-gradient(1.0px 1.0px at 66% 68%, rgba(255,235,205,0.85), transparent 100%), radial-gradient(1.2px 1.2px at 42% 48%, rgba(255,180,104,0.75), transparent 100%), radial-gradient(1.0px 1.0px at 72% 52%, rgba(255,214,160,0.72), transparent 100%), radial-gradient(1.1px 1.1px at 26% 58%, rgba(255,200,136,0.68), transparent 100%), radial-gradient(1.4px 1.4px at 56% 76%, rgba(255,244,226,0.95), transparent 100%), radial-gradient(1.0px 1.0px at 62% 82%, rgba(255,176,92,0.8), transparent 100%), radial-gradient(0.9px 0.9px at 40% 80%, rgba(255,220,170,0.75), transparent 100%)',
+  }
+
+  if (id === 'teal') {
+    return (
+      <div
+        aria-hidden
+        className="absolute inset-0"
+        style={{ background: 'linear-gradient(180deg, #047384 0%, #0b7f86 46%, #08423d 72%, #041f3d 100%)' }}
+      >
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(ellipse 34% 20% at 62% 52%, rgba(214,150,118,0.9) 0%, rgba(169,117,90,0.4) 55%, transparent 100%)' }}
+        />
+      </div>
+    )
+  }
+
+  if (id === 'golden') {
+    return (
+      <div aria-hidden className="absolute inset-0" style={{ background: 'linear-gradient(180deg, #5d7f86 0%, #c48a4a 52%, #3a2614 100%)' }}>
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(circle at 50% 46%, rgba(255,226,160,0.95) 0%, rgba(255,166,74,0.5) 26%, transparent 62%)' }}
+        />
+      </div>
+    )
+  }
+
+  if (id === 'midnight') {
+    return (
+      <div aria-hidden className="absolute inset-0" style={{ background: 'linear-gradient(180deg, #1b2c4c 0%, #0c1426 58%, #03050d 100%)' }}>
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(circle at 64% 30%, rgba(206,224,255,0.85) 0%, rgba(110,150,230,0.3) 18%, transparent 44%)' }}
+        />
+      </div>
+    )
+  }
+
+  if (id === 'matte') {
+    return (
+      <div aria-hidden className="absolute inset-0" style={{ background: 'linear-gradient(180deg, #b9c7c4 0%, #d8cdb8 48%, #7d8a72 78%, #3a3c35 100%)' }}>
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(ellipse 34% 20% at 50% 56%, rgba(232,196,170,0.85) 0%, transparent 100%)' }}
+        />
+      </div>
+    )
+  }
+
+  if (id === 'digicam') {
+    return (
+      <div aria-hidden className="absolute inset-0" style={{ background: 'linear-gradient(180deg, #2f8dff 0%, #8fc8ff 40%, #3fa33a 72%, #0d1a0c 100%)' }}>
+        <div
+          className="absolute inset-0"
+          style={{ background: 'radial-gradient(circle at 50% 54%, rgba(255,255,255,0.95) 0%, rgba(228,240,255,0.55) 16%, transparent 40%)' }}
+        />
+      </div>
+    )
+  }
+
+  if (id === 'vhs') {
+    return (
+      <div aria-hidden className="absolute inset-0 bg-[#1a1420]">
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'linear-gradient(90deg, #c9c9c9 0 14%, #c9c43a 14% 28%, #2fc4c4 28% 42%, #34c23a 42% 57%, #c234c2 57% 71%, #c2343a 71% 85%, #3438c2 85%)',
+            filter: 'blur(0.6px) saturate(0.85)',
+            opacity: 0.8,
+          }}
+        />
+        <div
+          className="absolute inset-0"
+          style={{ backgroundImage: 'repeating-linear-gradient(180deg, rgba(0,0,0,0.35) 0 1px, transparent 1px 3px)' }}
+        />
+        <div className="absolute inset-x-0 bottom-[22%] h-[6%] bg-white/35 blur-[1px]" />
+      </div>
+    )
   }
 
   if (id === 'dots') {
@@ -606,7 +698,7 @@ export default function LookPanel({ style, variation, onStyle, onPatch, onAutoDi
               </>
             )}
 
-            {(activeFilter === 'bw' || activeFilter === 'film' || activeFilter === 'phosphor') && (
+            {INTENSITY_FILTERS.has(activeFilter) && (
               <div className="flex items-center gap-2.5">
                 <label
                   htmlFor="filter-intensity"

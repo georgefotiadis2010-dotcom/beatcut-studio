@@ -1,12 +1,19 @@
 import type { TransitionType } from '../api'
 
 // Real WebGL2 multi-pass video filter engine matching the real Viryl Studio screen recording
-// (ORIGINAL, DOTS, GOD RAYS, MONITOR, B&W) plus FILM and PHOSPHOR CRT studio modes, with a
-// high-craft Canvas2D fallback for zero black frames.
+// (ORIGINAL, DOTS, GOD RAYS, MONITOR, B&W) plus FILM and PHOSPHOR CRT studio modes, content color
+// grades (TEAL, GOLDEN, MIDNIGHT, MATTE) and DIGICAM / VHS, with a high-craft Canvas2D fallback for
+// zero black frames.
 // Used identically by both LivePreview.tsx and WebCodecs MP4 export (web/render.ts).
 
 export type ActiveVideoFilter =
   | 'none'
+  | 'teal'
+  | 'golden'
+  | 'midnight'
+  | 'matte'
+  | 'digicam'
+  | 'vhs'
   | 'dots'
   | 'godrays'
   | 'monitor'
@@ -17,7 +24,6 @@ export type ActiveVideoFilter =
 export type LegacyVideoFilter =
   | 'mono'
   | 'noir'
-  | 'vhs'
   | 'warm'
   | 'cool'
   | 'dream'
@@ -44,9 +50,15 @@ export type FilterDef = {
   css: string
 }
 
-/** Exact Viryl Studio carousel order: first 5 directly from recording, then 2 studio WebGL2 extras. */
+/** Color grades first, then the Viryl Studio recording filters, then the studio WebGL2 extras. */
 export const FILTER_PRESETS: FilterDef[] = [
   { id: 'none', label: 'Original', activeLabel: '', fromRecording: true, css: 'none' },
+  { id: 'teal', label: 'Teal', activeLabel: 'teal', css: 'hue-rotate(-12deg) saturate(1.3) contrast(1.15)' },
+  { id: 'golden', label: 'Golden', activeLabel: 'golden hour', css: 'sepia(0.35) saturate(1.2) brightness(1.04)' },
+  { id: 'midnight', label: 'Midnight', activeLabel: 'midnight', css: 'saturate(0.6) brightness(0.82) hue-rotate(8deg)' },
+  { id: 'matte', label: 'Matte', activeLabel: 'matte', css: 'contrast(0.82) saturate(0.8) brightness(1.06)' },
+  { id: 'digicam', label: 'Digicam', activeLabel: 'digicam', css: 'saturate(1.25) contrast(1.12) brightness(1.08)' },
+  { id: 'vhs', label: 'VHS', activeLabel: 'vhs', css: 'saturate(1.2) contrast(0.88) blur(0.4px)' },
   { id: 'dots', label: 'Dots', activeLabel: 'dots', fromRecording: true, css: 'grayscale(1) contrast(1.45)' },
   { id: 'godrays', label: 'God Rays', activeLabel: 'god rays', fromRecording: true, css: 'brightness(1.1) contrast(0.92)' },
   { id: 'monitor', label: 'Monitor', activeLabel: 'monitor', fromRecording: true, css: 'saturate(0.85) contrast(1.15)' },
@@ -188,6 +200,21 @@ export const DEFAULT_GODRAYS_INTENSITY = 0.6
 /** Maps legacy CSS filter IDs seamlessly onto the real WebGL2 filter modes. */
 export function resolveVideoFilter(raw?: string | null): ActiveVideoFilter {
   switch (raw) {
+    case 'teal':
+    case 'cool':
+      return 'teal'
+    case 'golden':
+    case 'warm':
+      return 'golden'
+    case 'midnight':
+      return 'midnight'
+    case 'matte':
+    case 'fade':
+      return 'matte'
+    case 'digicam':
+      return 'digicam'
+    case 'vhs':
+      return 'vhs'
     case 'dots':
       return 'dots'
     case 'godrays':
@@ -199,11 +226,7 @@ export function resolveVideoFilter(raw?: string | null): ActiveVideoFilter {
     case 'noir':
       return 'bw'
     case 'film':
-    case 'vhs':
-    case 'warm':
-    case 'cool':
     case 'dream':
-    case 'fade':
     case 'punch':
     case 'sepia':
       return 'film'
@@ -414,6 +437,22 @@ vec3 extractBright(vec2 uv) {
     vec3 hueNorm = c / max(l, 0.10);
     vec3 tint = mix(vec3(1.0, 0.96, 0.86), clamp(hueNorm, 0.0, 1.6), 0.28);
     return tint * pow(e, 1.18) * 1.12;
+  } else if (uMode == 10) {
+    // Golden: sun-kissed highlights keep their own warm hue
+    float e = smoothstep(0.42, 0.95, l);
+    return c * e * 1.1;
+  } else if (uMode == 11) {
+    // Midnight: practical lights / neon bloom
+    float e = smoothstep(0.35, 0.90, l);
+    return mix(vec3(e), c, 0.4) * e;
+  } else if (uMode == 13) {
+    // Digicam: CCD highlight bloom from near-clipped areas only
+    float e = smoothstep(0.55, 1.0, l);
+    return mix(vec3(e), c * e, 0.3) * 1.1;
+  } else if (uMode == 14) {
+    // VHS: soft tape highlight bleed
+    float e = smoothstep(0.50, 1.0, l);
+    return c * e;
   } else {
     // Monitor LED bleed
     float e = smoothstep(0.30, 0.95, l);
@@ -460,7 +499,8 @@ out vec4 outColor;
 
 uniform sampler2D uSrc;
 uniform sampler2D uBloom;
-uniform int uMode;          // 1=p.dot, 2=p.crt, 3=p.dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor
+uniform int uMode;          // 1=p.dot, 2=p.crt, 3=p.dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor,
+                            // 9=teal, 10=golden, 11=midnight, 12=matte, 13=digicam, 14=vhs
 uniform int uSubMode;       // dots: 0=white,1=color | monitor: 0=tinted,1=rgb
 uniform vec2 uResolution;
 uniform float uRefScale;    // height / 1920.0
@@ -520,6 +560,119 @@ vec3 sampleCellAvg(vec2 centerUv, vec2 halfSpanUv) {
 
 vec3 softShoulder(vec3 x, float strength) {
   return x / (1.0 + x * strength) * (1.0 + strength);
+}
+
+// ---- Color-grade helpers (grades run on display-referred sRGB, like a LUT) ----
+
+vec3 fromSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+vec3 hsv2rgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+// 1 inside +-inner degrees of center, fading to 0 at +-outer.
+float hueBand(float hDeg, float center, float inner, float outer) {
+  float d = abs(mod(hDeg - center + 540.0, 360.0) - 180.0);
+  return 1.0 - smoothstep(inner, outer, d);
+}
+
+vec3 sCurve(vec3 x, float amount) {
+  x = clamp(x, 0.0, 1.0);
+  return mix(x, x * x * (3.0 - 2.0 * x), amount);
+}
+
+// Teal: dense cyan sky, navy-teal blacks, cool off-white highlights, peach skin kept warm.
+// Channel curves fitted to the reference reel: blacks #041f3d, neutral whites ~#dcdee2.
+vec3 gradeTeal(vec3 c) {
+  vec3 hsv = rgb2hsv(c);
+  float h = hsv.x * 360.0;
+  float s = hsv.y;
+  float v = hsv.z;
+
+  float blueW = hueBand(h, 215.0, 30.0, 55.0) * smoothstep(0.06, 0.28, s);
+  float greenW = hueBand(h, 115.0, 35.0, 60.0) * smoothstep(0.08, 0.30, s);
+  float hh = h + (181.0 - h) * 0.9 * blueW + 10.0 * greenW * (1.0 - smoothstep(0.35, 0.7, v));
+  s = mix(s, min(1.0, s * 2.4 + 0.12), blueW);
+  s = mix(s, min(1.0, s * 1.15), greenW);
+  v *= mix(1.0, 0.58, blueW);
+  vec3 cool = sCurve(hsv2rgb(vec3(fract(hh / 360.0), s, v)), 0.22);
+  float rTop = pow(cool.r, 4.0);
+  cool = vec3(
+    0.02 + 0.85 * mix(pow(cool.r, 1.75), cool.r, rTop),
+    0.11 + 0.76 * pow(cool.g, 0.75),
+    0.23 + 0.66 * cool.b
+  );
+
+  float warmW = hueBand(h, 22.0, 18.0, 38.0) * smoothstep(0.10, 0.26, hsv.y) * smoothstep(0.18, 0.42, hsv.z);
+  float L = luma709(c);
+  vec3 skin = pow(c, vec3(1.3)) * 0.82;
+  skin = mix(vec3(luma709(skin)), skin, 1.15) + vec3(0.02, 0.11, 0.23) * (1.0 - L) * 0.35;
+  return mix(cool, skin, warmW * 0.85);
+}
+
+// Golden hour: warm white balance, olive-gold greens, muted teal-ish blues, creamy lifted blacks.
+vec3 gradeGolden(vec3 c) {
+  vec3 hsv = rgb2hsv(c);
+  float h = hsv.x * 360.0;
+  float sw = smoothstep(0.06, 0.25, hsv.y);
+  float greenW = hueBand(h, 110.0, 35.0, 60.0) * sw;
+  float blueW = hueBand(h, 215.0, 35.0, 60.0) * sw;
+  float warmW = hueBand(h, 30.0, 25.0, 45.0) * sw;
+  h += (68.0 - h) * 0.35 * greenW;
+  h += (195.0 - h) * 0.25 * blueW;
+  float s = hsv.y * (1.0 + 0.18 * warmW) * mix(1.0, 0.85, greenW) * mix(1.0, 0.72, blueW);
+  vec3 g = sCurve(hsv2rgb(vec3(fract(h / 360.0), clamp(s * 1.05, 0.0, 1.0), hsv.z)), 0.18);
+  return vec3(
+    0.045 + 0.955 * pow(g.r, 0.9),
+    0.03 + 0.92 * g.g,
+    0.025 + 0.78 * pow(g.b, 1.12)
+  );
+}
+
+// Midnight: desaturated blue-hour night look with inky navy blacks; skin keeps a little warmth.
+vec3 gradeMidnight(vec3 c) {
+  vec3 hsv = rgb2hsv(c);
+  float warmW = hueBand(hsv.x * 360.0, 22.0, 18.0, 38.0) * smoothstep(0.10, 0.26, hsv.y);
+  float L = luma709(c);
+  vec3 d = mix(vec3(L), c, mix(0.55, 0.8, warmW)) * 0.78;
+  d = sCurve(d, 0.35);
+  return vec3(
+    0.012 + 0.84 * pow(d.r, 1.3),
+    0.02 + 0.90 * pow(d.g, 1.15),
+    0.055 + 0.93 * pow(d.b, 0.98)
+  );
+}
+
+// Matte: soft pastel film-scan look, lifted milky blacks, sage greens, powder blues, warm highs.
+vec3 gradeMatte(vec3 c) {
+  vec3 hsv = rgb2hsv(c);
+  float h = hsv.x * 360.0;
+  float sw = smoothstep(0.06, 0.25, hsv.y);
+  float greenW = hueBand(h, 110.0, 35.0, 60.0) * sw;
+  float blueW = hueBand(h, 215.0, 35.0, 60.0) * sw;
+  h += (85.0 - h) * 0.3 * greenW;
+  h += (200.0 - h) * 0.3 * blueW;
+  float s = hsv.y * 0.8 * mix(1.0, 0.75, greenW) * mix(1.0, 0.8, blueW);
+  vec3 m = sCurve(hsv2rgb(vec3(fract(h / 360.0), s, hsv.z)), 0.12);
+  float L = luma709(m);
+  m = vec3(0.115, 0.11, 0.10) + (vec3(0.95, 0.93, 0.88) - vec3(0.115, 0.11, 0.10)) * m;
+  m += vec3(-0.01, 0.006, 0.008) * (1.0 - smoothstep(0.0, 0.5, L));
+  m += vec3(0.015, 0.004, -0.015) * smoothstep(0.5, 1.0, L);
+  return m;
 }
 
 void main() {
@@ -753,6 +906,91 @@ void main() {
     outLin *= 1.0 - 0.14 * r2;
     outLin += filmNoise(px, floor(uTime * 18.0)) * 0.018;
     outLin = softShoulder(outLin, 0.12);
+  } else if (uMode >= 9 && uMode <= 12) {
+    // -----------------------------------------------------------------
+    // Clean color grades: TEAL / GOLDEN / MIDNIGHT / MATTE
+    // -----------------------------------------------------------------
+    vec3 src = texture(uSrc, vUv).rgb;
+    vec3 g = uMode == 9 ? gradeTeal(src) : uMode == 10 ? gradeGolden(src) : uMode == 11 ? gradeMidnight(src) : gradeMatte(src);
+    outLin = fromSrgb(g);
+    if (uMode == 10) {
+      vec3 glow = bloomLin * vec3(1.0, 0.68, 0.36) * 0.34;
+      outLin = 1.0 - (1.0 - clamp(outLin, 0.0, 1.0)) * (1.0 - glow);
+    } else if (uMode == 11) {
+      outLin += bloomLin * vec3(0.45, 0.68, 1.0) * 0.16;
+    }
+    float vig = uMode == 9 ? 0.12 : uMode == 10 ? 0.16 : uMode == 11 ? 0.26 : 0.08;
+    outLin *= 1.0 - vig * smoothstep(0.06, 0.5, r2);
+  } else if (uMode == 13) {
+    // -----------------------------------------------------------------
+    // DIGICAM (2000s CCD point-and-shoot: crunchy sharpening, cool WB,
+    // punchy color, near-clipped bloom, blotchy chroma noise in shadows)
+    // -----------------------------------------------------------------
+    vec2 tx = vec2(max(uRefScale, 0.5)) / uResolution;
+    vec3 c = texture(uSrc, vUv).rgb;
+    vec3 nb = texture(uSrc, clamp(vUv + vec2(tx.x, 0.0), 0.0, 1.0)).rgb
+            + texture(uSrc, clamp(vUv - vec2(tx.x, 0.0), 0.0, 1.0)).rgb
+            + texture(uSrc, clamp(vUv + vec2(0.0, tx.y), 0.0, 1.0)).rgb
+            + texture(uSrc, clamp(vUv - vec2(0.0, tx.y), 0.0, 1.0)).rgb;
+    c = clamp(c + (c - nb * 0.25) * 1.1, 0.0, 1.0);
+    c *= vec3(0.95, 1.0, 1.07);
+    c = mix(vec3(luma709(c)), c, 1.25);
+    c = pow(clamp((c - 0.03) * 1.14, 0.0, 1.0), vec3(0.84));
+    float cl = luma709(c);
+    vec2 blk = floor(px / max(2.0 * uRefScale, 1.0));
+    float seed = floor(uTime * 15.0);
+    vec3 nz = vec3(filmNoise(blk, seed), filmNoise(blk + 31.7, seed), filmNoise(blk + 77.3, seed));
+    float shadowN = 1.0 - smoothstep(0.0, 0.45, cl);
+    c += (nz - (nz.r + nz.g + nz.b) / 3.0) * 0.07 * shadowN + nz.g * 0.025 * shadowN;
+    outLin = fromSrgb(c);
+    vec3 glow = bloomLin * vec3(0.92, 0.98, 1.0) * 0.7;
+    outLin = 1.0 - (1.0 - clamp(outLin, 0.0, 1.0)) * (1.0 - glow);
+    outLin *= 1.0 - 0.10 * smoothstep(0.08, 0.5, r2);
+  } else if (uMode == 14) {
+    // -----------------------------------------------------------------
+    // VHS (line jitter, smeared low-res chroma, edge ringing, lifted
+    // blacks, scanlines, tracking band + head-switching noise)
+    // -----------------------------------------------------------------
+    float rs = max(uRefScale, 0.35);
+    float seed = floor(uTime * 30.0);
+    float line = floor(px.y / max(2.0 * rs, 1.0));
+    float jitter = (hash12(vec2(line, seed)) - 0.5) * 0.0016 + sin(vUv.y * 9.0 + uTime * 1.7) * 0.0009;
+    float bandY = 0.07 + 0.03 * sin(uTime * 0.9);
+    float band = 1.0 - smoothstep(0.0, 0.03, abs(vUv.y - bandY));
+    jitter += band * (hash12(vec2(line * 1.37, seed + 3.0)) - 0.5) * 0.018;
+    float head = 1.0 - smoothstep(0.0, 0.022, vUv.y);
+    jitter += head * (0.012 + 0.02 * hash12(vec2(line, seed + 9.0)));
+    vec2 uv = vec2(vUv.x + jitter, vUv.y);
+
+    const vec3 YW = vec3(0.299, 0.587, 0.114);
+    float dx = rs / uResolution.x;
+    float Y = dot(texture(uSrc, clamp(uv - vec2(1.5 * dx, 0.0), 0.0, 1.0)).rgb, YW) * 0.25
+            + dot(texture(uSrc, clamp(uv, 0.0, 1.0)).rgb, YW) * 0.5
+            + dot(texture(uSrc, clamp(uv + vec2(1.5 * dx, 0.0), 0.0, 1.0)).rgb, YW) * 0.25;
+    float Ywide = (dot(texture(uSrc, clamp(uv - vec2(5.0 * dx, 0.0), 0.0, 1.0)).rgb, YW)
+                 + dot(texture(uSrc, clamp(uv + vec2(5.0 * dx, 0.0), 0.0, 1.0)).rgb, YW)) * 0.5;
+    Y += (Y - Ywide) * 0.5;
+    vec2 iq = vec2(0.0);
+    for (int i = 0; i < 8; i++) {
+      vec3 s = texture(uSrc, clamp(uv + vec2((float(i) - 1.0) * 5.0 * dx, 0.0), 0.0, 1.0)).rgb;
+      iq += vec2(dot(s, vec3(0.596, -0.274, -0.322)), dot(s, vec3(0.211, -0.523, 0.312)));
+    }
+    iq *= 1.2 / 8.0;
+    vec3 c = clamp(vec3(
+      Y + 0.956 * iq.x + 0.621 * iq.y,
+      Y - 0.272 * iq.x - 0.647 * iq.y,
+      Y - 1.106 * iq.x + 1.703 * iq.y
+    ), 0.0, 1.0);
+    float L = luma709(c);
+    c = 0.07 + 0.86 * c;
+    c += vec3(-0.008, 0.0, 0.02) * (1.0 - L) + vec3(0.02, 0.0, 0.01) * L;
+    c *= 0.93 + 0.07 * sin(px.y * PI / max(1.5 * rs, 0.75));
+    c += filmNoise(px, seed) * 0.05;
+    c += step(0.985, hash12(vec2(floor(px.x / (3.0 * rs)), line + seed))) * band * 0.6;
+    c += head * (hash12(px + seed) - 0.5) * 0.25;
+    outLin = fromSrgb(c);
+    outLin += bloomLin * vec3(1.0, 0.8, 0.85) * 0.14;
+    outLin *= 1.0 - 0.2 * smoothstep(0.06, 0.5, r2);
   } else if (uMode == 4) {
     // -----------------------------------------------------------------
     // B&W (silver-gelatin: anchored S-curve + split tone + fine grain)
@@ -921,9 +1159,145 @@ function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode): number 
       return 5
     case 'phosphor':
       return phosphorMode === 'crt' ? 2 : phosphorMode === 'dither' ? 3 : 1
+    case 'teal':
+      return 9
+    case 'golden':
+      return 10
+    case 'midnight':
+      return 11
+    case 'matte':
+      return 12
+    case 'digicam':
+      return 13
+    case 'vhs':
+      return 14
     default:
       return 0
   }
+}
+
+/** Filters whose composite never reads the bloom texture, so both blur passes are skipped. */
+const NO_BLOOM = new Set<ActiveVideoFilter>(['dots', 'teal', 'matte'])
+
+const BLOOM_RADIUS: Partial<Record<ActiveVideoFilter, number>> = {
+  godrays: 0.0085,
+  golden: 0.0075,
+  digicam: 0.0065,
+  midnight: 0.006,
+  film: 0.0052,
+  vhs: 0.004,
+  monitor: 0.0038,
+}
+
+// ---------------------------------------------------------------------------
+// CPU ports of the GLSL color grades (Canvas2D fallback). Keep in sync with gradeTeal & co.
+// ---------------------------------------------------------------------------
+
+type GradeFilter = 'teal' | 'golden' | 'midnight' | 'matte' | 'digicam' | 'vhs'
+const GRADE_FILTERS = new Set<ActiveVideoFilter>(['teal', 'golden', 'midnight', 'matte', 'digicam', 'vhs'])
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
+const smoothstep = (e0: number, e1: number, x: number) => {
+  const t = clamp01((x - e0) / (e1 - e0))
+  return t * t * (3 - 2 * t)
+}
+const luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+const sCurve1 = (x: number, amount: number) => {
+  x = clamp01(x)
+  return x + (x * x * (3 - 2 * x) - x) * amount
+}
+
+function hueBand(h: number, center: number, inner: number, outer: number) {
+  const d = Math.abs(((h - center + 540) % 360) - 180)
+  return 1 - smoothstep(inner, outer, d)
+}
+
+function rgbToHsv(r: number, g: number, b: number): RGB {
+  const max = Math.max(r, g, b)
+  const d = max - Math.min(r, g, b)
+  let h = 0
+  if (d > 1e-10) {
+    if (max === r) h = ((g - b) / d + 6) % 6
+    else if (max === g) h = (b - r) / d + 2
+    else h = (r - g) / d + 4
+  }
+  return [h * 60, max > 1e-10 ? d / max : 0, max]
+}
+
+function hsvToRgb(h: number, s: number, v: number): RGB {
+  const f = (n: number) => {
+    const k = (n + h / 60) % 6
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1))
+  }
+  return [f(5), f(3), f(1)]
+}
+
+/** Grades one display-referred pixel (0..1) the same way the GLSL composite does, minus optics. */
+function gradePixel(filter: GradeFilter, r: number, g: number, b: number): RGB {
+  const [h, s0, v0] = rgbToHsv(r, g, b)
+  if (filter === 'teal') {
+    const blueW = hueBand(h, 215, 30, 55) * smoothstep(0.06, 0.28, s0)
+    const greenW = hueBand(h, 115, 35, 60) * smoothstep(0.08, 0.3, s0)
+    const hh = h + (181 - h) * 0.9 * blueW + 10 * greenW * (1 - smoothstep(0.35, 0.7, v0))
+    let s = s0 + (Math.min(1, s0 * 2.4 + 0.12) - s0) * blueW
+    s += (Math.min(1, s * 1.15) - s) * greenW
+    const v = v0 * (1 + (0.58 - 1) * blueW)
+    const [cr, cg, cb] = hsvToRgb(((hh % 360) + 360) % 360, s, v).map((x) => sCurve1(x, 0.22))
+    const rTop = cr ** 4
+    const cool: RGB = [0.02 + 0.85 * (cr ** 1.75 + (cr - cr ** 1.75) * rTop), 0.11 + 0.76 * cg ** 0.75, 0.23 + 0.66 * cb]
+    const warmW = hueBand(h, 22, 18, 38) * smoothstep(0.1, 0.26, s0) * smoothstep(0.18, 0.42, v0) * 0.85
+    const shade = (1 - luma(r, g, b)) * 0.35
+    const base = [r, g, b].map((x) => x ** 1.3 * 0.82)
+    const bl = luma(base[0], base[1], base[2])
+    const skin = base.map((x, i) => bl + (x - bl) * 1.15 + [0.02, 0.11, 0.23][i] * shade)
+    return [cool[0] + (skin[0] - cool[0]) * warmW, cool[1] + (skin[1] - cool[1]) * warmW, cool[2] + (skin[2] - cool[2]) * warmW]
+  }
+  if (filter === 'golden' || filter === 'matte') {
+    const sw = smoothstep(0.06, 0.25, s0)
+    const greenW = hueBand(h, 110, 35, 60) * sw
+    const blueW = hueBand(h, 215, 35, 60) * sw
+    if (filter === 'golden') {
+      const warmW = hueBand(h, 30, 25, 45) * sw
+      let hh = h + (68 - h) * 0.35 * greenW
+      hh += (195 - hh) * 0.25 * blueW
+      const s = s0 * (1 + 0.18 * warmW) * (1 - 0.15 * greenW) * (1 - 0.28 * blueW)
+      const [gr, gg, gb] = hsvToRgb(((hh % 360) + 360) % 360, clamp01(s * 1.05), v0).map((x) => sCurve1(x, 0.18))
+      return [0.045 + 0.955 * gr ** 0.9, 0.03 + 0.92 * gg, 0.025 + 0.78 * gb ** 1.12]
+    }
+    let hh = h + (85 - h) * 0.3 * greenW
+    hh += (200 - hh) * 0.3 * blueW
+    const s = s0 * 0.8 * (1 - 0.25 * greenW) * (1 - 0.2 * blueW)
+    const m = hsvToRgb(((hh % 360) + 360) % 360, s, v0).map((x) => sCurve1(x, 0.12))
+    const l = luma(m[0], m[1], m[2])
+    const lo = 1 - smoothstep(0, 0.5, l)
+    const hi = smoothstep(0.5, 1, l)
+    return [
+      0.115 + 0.835 * m[0] - 0.01 * lo + 0.015 * hi,
+      0.11 + 0.82 * m[1] + 0.006 * lo + 0.004 * hi,
+      0.1 + 0.78 * m[2] + 0.008 * lo - 0.015 * hi,
+    ]
+  }
+  if (filter === 'midnight') {
+    const warmW = hueBand(h, 22, 18, 38) * smoothstep(0.1, 0.26, s0)
+    const l = luma(r, g, b)
+    const k = 0.55 + 0.25 * warmW
+    const [dr, dg, db] = [r, g, b].map((x) => sCurve1((l + (x - l) * k) * 0.78, 0.35))
+    return [0.012 + 0.84 * dr ** 1.3, 0.02 + 0.9 * dg ** 1.15, 0.055 + 0.93 * db ** 0.98]
+  }
+  if (filter === 'digicam') {
+    let [cr, cg, cb] = [r * 0.95, g, b * 1.07]
+    const l = luma(cr, cg, cb)
+    ;[cr, cg, cb] = [cr, cg, cb].map((x) => clamp01((l + (x - l) * 1.25 - 0.03) * 1.14) ** 0.84)
+    return [cr, cg, cb]
+  }
+  // vhs tone only (no geometry in the fallback)
+  const l = luma(r, g, b)
+  const sat = [r, g, b].map((x) => clamp01(l + (x - l) * 1.2))
+  return [
+    0.07 + 0.86 * sat[0] - 0.008 * (1 - l) + 0.02 * l,
+    0.07 + 0.86 * sat[1],
+    0.07 + 0.86 * sat[2] + 0.02 * (1 - l) + 0.01 * l,
+  ]
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,7 +1514,7 @@ function makeCanvas2DFallback() {
       return
     }
 
-    // B&W / Film Canvas2D pixel kernel
+    // Color grade / B&W / Film Canvas2D pixel kernel
     const img = workCtx.getImageData(0, 0, width, height)
     const d = img.data
     const seed = Math.floor(timeSec * 24)
@@ -1150,12 +1524,18 @@ function makeCanvas2DFallback() {
     }
     const mix = (a: number, b: number, t: number) => a + (b - a) * t
     const c01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
+    const grade = GRADE_FILTERS.has(filter) ? (filter as GradeFilter) : null
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i] / 255
       const g = d[i + 1] / 255
       const b = d[i + 2] / 255
       const n = (((i * 2654435761 + seed * 1013904223) >>> 0) / 4294967295 - 0.5)
-      if (filter === 'bw') {
+      if (grade) {
+        const [tr, tg, tb] = gradePixel(grade, r, g, b)
+        d[i] = d[i] + (clamp01(tr) * 255 - d[i]) * k
+        d[i + 1] = d[i + 1] + (clamp01(tg) * 255 - d[i + 1]) * k
+        d[i + 2] = d[i + 2] + (clamp01(tb) * 255 - d[i + 2]) * k
+      } else if (filter === 'bw') {
         const l = 0.26 * r + 0.62 * g + 0.12 * b
         const lc = Math.max(0, Math.min(1, (l * 1.2) / (l + 0.35)))
         const gr = n * 0.04 * (0.2 + 0.8 * 4 * lc * (1 - lc))
@@ -1441,20 +1821,13 @@ export function createFilterProcessor(): FilterProcessor {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
 
-        // Skip bloom blur passes entirely for razor-crisp `dots` mode
-        if (filter !== 'dots') {
+        if (!NO_BLOOM.has(filter)) {
           const radiusV =
-            filter === 'godrays'
-              ? 0.0085
-              : filter === 'film'
-                ? 0.0052
-                : filter === 'monitor'
-                  ? 0.0038
-                  : filter === 'phosphor'
-                    ? resolved.phosphorMode === 'dither'
-                      ? 0.0032
-                      : 0.0046
-                    : 0.0036
+            filter === 'phosphor'
+              ? resolved.phosphorMode === 'dither'
+                ? 0.0032
+                : 0.0046
+              : BLOOM_RADIUS[filter] ?? 0.0036
           const stepX = radiusV / Math.max(aspect, 0.01)
           const stepY = radiusV
 

@@ -21,6 +21,7 @@ import {
 } from './filters'
 import { lazy } from './lazy'
 import { endingStart, FPS, toFrames } from './plan'
+import { shotDurations, sourceTime } from '../shots'
 import type { Recipe } from './store'
 
 export class Cancelled extends Error {}
@@ -74,18 +75,25 @@ async function cutSong(song: Blob, start: number, end: number, seamlessLoop = fa
 }
 
 /** One clip's frames at the video's own frame rate, looping if short and optionally ramping 0.5x -> 1x on drop cuts. */
-async function* framesOf(sink: VideoSampleSink, first: number, end: number, start: number, count: number, speedRamp = false) {
+async function* framesOf(
+  sink: VideoSampleSink,
+  first: number,
+  end: number,
+  shot: Recipe['shots'][number],
+  count: number,
+  speedRamp = false,
+) {
   const length = Math.max(1 / FPS, end - first)
-  let offset = 0
+  const duration = count / FPS
   const rampFrames = Math.max(1, count * 0.45)
+  let local = 0
   const times = Array.from({ length: count }, (_, i) => {
-    const t = first + ((start + offset) % length) + 0.001
+    const t = first + sourceTime(shot, local, duration, length) + 0.001
     if (speedRamp) {
       const p = Math.min(1, i / rampFrames)
-      const rate = 0.5 + 0.5 * (1 - (1 - p) ** 2)
-      offset += rate / FPS
+      local += (0.5 + 0.5 * (1 - (1 - p) ** 2)) / FPS
     } else {
-      offset += 1 / FPS
+      local += 1 / FPS
     }
     return t
   })
@@ -121,11 +129,12 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   const phosphorMode = style.phosphor_mode ?? 'dot'
   const phosphorDensity = style.phosphor_density ?? 'med'
   const filterIntensity = style.filter_intensity ?? (videoFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1)
+  const anyShotFilter = recipe.shots.some((shot) => resolveVideoFilter(shot.filter) !== 'none')
   const seamlessLoop = Boolean(style.seamless_loop)
   const transition = style.transition ?? 'none'
   const speedRamp = Boolean(style.speed_ramp)
   const autoColorMatch = Boolean(style.auto_color_match)
-  const processor = videoFilter !== 'none' ? createFilterProcessor() : null
+  const processor = videoFilter !== 'none' || anyShotFilter ? createFilterProcessor() : null
   const stagingCanvas = processor || autoColorMatch || seamlessLoop
     ? Object.assign(document.createElement('canvas'), { width, height })
     : null
@@ -177,7 +186,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   try {
     await output.start()
     await sound.add(await cutSong(song, ...trim, seamlessLoop))
-    const lengths = toFrames(plan), total = lengths.reduce((a, b) => a + b, 0)
+    const lengths = toFrames(shotDurations(recipe.shots, plan)), total = lengths.reduce((a, b) => a + b, 0)
     const loopBlendFrames = seamlessLoop ? Math.min(Math.round(0.4 * FPS), Math.floor(total / 4)) : 0
     // Determine the drop shot (first shot hitting a downbeat after 15% of video, fallback ~35%)
     let dropShot = -1
@@ -203,7 +212,7 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
       const panX = Math.max(0, Math.min(1, (shot as { pan_x?: number }).pan_x ?? 0.5))
       const { sink, first, end } = await openClip(shot.clip)
       let localFrame = 0
-      for await (const next of framesOf(sink, first, end, shot.start, count, index === dropShot)) {
+      for await (const next of framesOf(sink, first, end, shot, count, index === dropShot)) {
         if (cancelled()) {
           next?.close()
           throw new Cancelled()
@@ -221,7 +230,8 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
             const w = sample.displayWidth * scale, h = sample.displayHeight * scale
             const drawX = (width - w) * panX
             const drawY = (height - h) / 2
-            if ((processor || autoColorMatch) && stagingCanvas && stagingCtx) {
+            const shotFilter = resolveVideoFilter(shot.filter ?? videoFilter)
+            if ((shotFilter !== 'none' || autoColorMatch) && stagingCanvas && stagingCtx) {
               stagingCtx.fillStyle = '#000000'
               stagingCtx.fillRect(0, 0, width, height)
               sample.draw(stagingCtx, drawX, drawY, w, h)
@@ -233,14 +243,14 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
                 }
                 applyColorMatch(stagingCtx, width, height, stats)
               }
-              if (processor) {
+              if (processor && shotFilter !== 'none') {
                 processor.process(
                   stagingCanvas,
                   ctx,
                   width,
                   height,
                   {
-                    filter: videoFilter,
+                    filter: shotFilter,
                     dotsSize,
                     dotsColorMode,
                     monitorScheme,

@@ -10,6 +10,7 @@ import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME } from '.
 import { lazy } from './lazy'
 import { mixDown, replaceSection, transcribe } from './lyrics'
 import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from './plan'
+import { customTimeline, shotDurations } from '../shots'
 import { Cancelled, renderVideo, toJpeg } from './render'
 import * as store from './store'
 import type { Recipe, StoredClip, StoredProject, StoredVideo } from './store'
@@ -304,12 +305,12 @@ async function start(id: string, draft: boolean) {
   const footage = (await store.list('clips')).filter((c) => !excluded.has(c.id))
   if (!footage.length) throw new Error('Add or select at least one clip first.')
 
-  const plan = buildBeatPlan(project.beats, trim_start, trim_end, style.cut_density, project.energy_curve)
-  const lengths = toFrames(plan).map((n) => n / FPS)
+  const beatPlan = buildBeatPlan(project.beats, trim_start, trim_end, style.cut_density, project.energy_curve)
+  const lengths = toFrames(beatPlan).map((n) => n / FPS)
   const tasks = new Map<number, Recipe>()
   const known = new Set(footage.map((c) => c.id))
   const saved = project.variations ?? []
-  const useSaved = saved.length > 0 && saved.every((item) => item.shots.length === plan.length && item.shots.every((s) => known.has(s.clip)))
+  const useSaved = saved.length > 0 && saved.every((item) => item.shots.length > 0 && item.shots.every((s) => known.has(s.clip)) && (item.shots.length === beatPlan.length || customTimeline(item.shots, trim_end - trim_start)))
   const count = useSaved ? saved.length : style.variant_count
   const wantsLyrics =
     useSaved
@@ -341,14 +342,16 @@ async function start(id: string, draft: boolean) {
         }
       : style
     const effectiveShow = effectiveStyle.show
+    const shots = chosen
+      ? chosen.shots
+      : pickSlices(footage.map((c) => c.duration), lengths).map((s, i) => ({ clip: footage[s.clip].id, start: round(s.start), duration: round(lengths[i]), speed: 1 }))
+    const plan = shotDurations(shots, lengths)
     tasks.set(number, {
       draft, plan, words: effectiveShow === 'both' || effectiveShow === 'lyrics' ? words : [], look, style: effectiveStyle,
       trim: [trim_start, trim_end],
       hook: effectiveShow === 'both' || effectiveShow === 'hook' ? hook : '',
       downbeats: project.downbeats,
-      shots: chosen
-        ? chosen.shots
-        : pickSlices(footage.map((c) => c.duration), lengths).map((s) => ({ clip: footage[s.clip].id, start: round(s.start) })),
+      shots,
     })
   }
   const note = words.length || !wantsLyrics ? null : 'Made without captions, because this section has no lyrics yet.'
@@ -368,12 +371,10 @@ async function exportPreviews(id: string, numbers: number[] | null) {
 async function swap(id: string, number: number, shot: number, clipId: string) {
   const video = await store.get('videos', `${id}/${number}`), clip = await store.get('clips', clipId)
   if (!video || !clip || !video.recipe.shots[shot]) throw new Error('That clip or shot no longer exists.')
-  const prev = video.recipe.shots[shot] as { clip: string; start: number; pan_x?: number }
-  const room = Math.max(0, clip.duration - video.recipe.plan[shot] - 0.1)
-  const nextShot = prev.pan_x === undefined
-    ? { clip: clipId, start: round(Math.random() * room) }
-    : { clip: clipId, start: round(Math.random() * room), pan_x: prev.pan_x }
-  const shots = video.recipe.shots.with(shot, nextShot)
+  const previous = video.recipe.shots[shot]
+  const speed = previous.speed ?? 1
+  const room = Math.max(0, clip.duration - video.recipe.plan[shot] * speed - 0.1)
+  const shots = video.recipe.shots.with(shot, { ...previous, clip: clipId, start: round(Math.random() * room) })
   return launch(await requireProject(id), new Map([[number, { ...video.recipe, shots }]]))
 }
 
