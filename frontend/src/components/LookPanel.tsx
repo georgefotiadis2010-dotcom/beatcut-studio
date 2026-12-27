@@ -78,6 +78,8 @@ function rangeFillStyle(value: number, min: number, max: number): CSSProperties 
   return { '--range-pct': `${pct}%` } as CSSProperties
 }
 
+const DEFAULT_FILM_INTENSITY = 1
+
 /** Miniature firework/spark burst preview styled for each Viryl filter chip. */
 function FilterThumbArt({ id }: { id: ActiveVideoFilter }) {
   const burst: CSSProperties = {
@@ -156,15 +158,15 @@ function FilterThumbArt({ id }: { id: ActiveVideoFilter }) {
 
   if (id === 'film') {
     return (
-      <div aria-hidden className="absolute inset-0 bg-[#120f0d]">
+      <div aria-hidden className="absolute inset-0 bg-[#021b2c]">
         <div
           className="absolute inset-0"
           style={{
             background:
-              'radial-gradient(circle at 56% 74%, rgba(255,148,86,0.52) 0%, rgba(180,82,42,0.22) 34%, transparent 70%)',
+              'radial-gradient(circle at 52% 28%, rgba(6,148,156,0.72) 0%, rgba(12,112,124,0.34) 36%, rgba(2,28,58,0.88) 78%), radial-gradient(circle at 58% 72%, rgba(212,222,216,0.28) 0%, rgba(140,164,97,0.18) 32%, transparent 66%)',
           }}
         />
-        <div className="absolute inset-0 opacity-90" style={sparks} />
+        <div className="absolute inset-0 opacity-75" style={sparks} />
       </div>
     )
   }
@@ -241,8 +243,14 @@ export default function LookPanel({ style, variation, onStyle, onPatch, onAutoDi
   const activePhosphor: PhosphorScheme = variation.phosphor_scheme ?? style.phosphor_scheme ?? 'green'
   const activePhosphorMode: PhosphorMode = variation.phosphor_mode ?? style.phosphor_mode ?? 'dot'
   const activePhosphorDensity: PhosphorDensity = variation.phosphor_density ?? style.phosphor_density ?? 'med'
-  const defaultIntensity = activeFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1
+  const defaultIntensity =
+    activeFilter === 'godrays'
+      ? DEFAULT_GODRAYS_INTENSITY
+      : activeFilter === 'film'
+        ? DEFAULT_FILM_INTENSITY
+        : 1
   const filterIntensity = variation.filter_intensity ?? style.filter_intensity ?? defaultIntensity
+  const intensityMin = activeFilter === 'film' ? 0 : 0.15
   const invert = variation.invert ?? style.invert ?? false
   const activeLook = resolveLook(variation.look)
   const color = variation.color ?? style.text_color ?? '#ffffff'
@@ -276,12 +284,14 @@ export default function LookPanel({ style, variation, onStyle, onPatch, onAutoDi
     const nextIntensity =
       id === 'godrays'
         ? DEFAULT_GODRAYS_INTENSITY
-        : activeFilter === 'godrays'
-          ? 1
-          : filterIntensity
+        : id === 'film'
+          ? DEFAULT_FILM_INTENSITY
+          : activeFilter === 'godrays' || activeFilter === 'film'
+            ? 1
+            : filterIntensity
     const patch: Partial<Variation> = { filter: id }
     const stylePatch: Partial<Style> = { video_filter: id }
-    if (id === 'godrays' || activeFilter === 'godrays') {
+    if (id === 'godrays' || activeFilter === 'godrays' || id === 'film' || activeFilter === 'film') {
       patch.filter_intensity = nextIntensity
       stylePatch.filter_intensity = nextIntensity
     }
@@ -607,11 +617,11 @@ export default function LookPanel({ style, variation, onStyle, onPatch, onAutoDi
                 <input
                   id="filter-intensity"
                   type="range"
-                  min={0.15}
+                  min={intensityMin}
                   max={1}
                   step={0.05}
                   value={filterIntensity}
-                  style={rangeFillStyle(filterIntensity, 0.15, 1)}
+                  style={rangeFillStyle(filterIntensity, intensityMin, 1)}
                   onChange={(e) => {
                     const v = Number(e.target.value)
                     onPatch({ filter_intensity: v })
