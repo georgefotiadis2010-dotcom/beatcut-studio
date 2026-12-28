@@ -60,11 +60,11 @@ const PRESET_HOOKS = [
   'turn your volume up for this second',
 ]
 
-function Label({ children }: { children: string }) {
+export function Label({ children }: { children: string }) {
   return <span className="block text-[9px] font-semibold tracking-[0.28em] text-white/55 uppercase">{children}</span>
 }
 
-function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+export function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
   return (
     <button
       type="button"
@@ -85,7 +85,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; la
   )
 }
 
-function rangeFillStyle(value: number, min: number, max: number): CSSProperties {
+export function rangeFillStyle(value: number, min: number, max: number): CSSProperties {
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))
   return { '--range-pct': `${pct}%` } as CSSProperties
 }

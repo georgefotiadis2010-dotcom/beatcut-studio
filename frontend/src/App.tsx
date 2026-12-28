@@ -59,6 +59,7 @@ import {
   type Variation,
 } from './api'
 import captions from './captions.json'
+import ClipPanel from './components/ClipPanel'
 import FileDrop from './components/FileDrop'
 import FootageTab from './components/FootageTab'
 import LivePreview from './components/LivePreview'
@@ -70,12 +71,12 @@ import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
 import VideoStage from './components/VideoStage'
 import { autoDirect, buildBeatPlan, FPS, iterateFromWinner, lookFor, shotsFor, toFrames } from './plan'
-import { customTimeline, shotDurations, stampDurations, type ShotEdit } from './shots'
+import { customTimeline, deleteShot, patchShot, shotDurations, stampDurations, type ShotEdit } from './shots'
 import { formatTime, windowAt, type Trim } from './trim'
 import { useLoopPlayer } from './useLoopPlayer'
 import { useRender } from './useRender'
 import { resolveLook } from './web/captions'
-import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME } from './web/filters'
+import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME, resolveVideoFilter } from './web/filters'
 
 const LAST_PROJECT = 'beatcut.project'
 const SHEETS = [
@@ -85,7 +86,9 @@ const SHEETS = [
   { id: 'Words', label: 'Lyrics', icon: Mic },
   { id: 'More', label: 'More', icon: SlidersHorizontal },
 ] as const
-type Sheet = (typeof SHEETS)[number]['id']
+type Sheet = (typeof SHEETS)[number]['id'] | 'Clip'
+
+const isDesktop = () => window.matchMedia?.('(min-width: 768px)').matches ?? true
 
 const PACING_OPTIONS: { value: Style['cut_density']; label: string }[] = [
   { value: '0.5', label: '0.5×' },
@@ -189,6 +192,7 @@ export default function App() {
   const [shuffleKey, setShuffleKey] = useState(0)
   const [timelineZoom, setTimelineZoom] = useState(1)
   const [sheet, setSheet] = useState<Sheet | null>(null)
+  const [clipView, setClipView] = useState<'closed' | 'open' | 'replacing'>('closed')
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [projectEditOpen, setProjectEditOpen] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -345,6 +349,7 @@ export default function App() {
     setUndoStack([])
     setActive(Math.max(0, Math.min(next.active_variation ?? 0, Math.max(0, (next.variations?.length ?? 1) - 1))))
     setShot(0)
+    setClipView('closed')
     setProjectMenuOpen(false)
     setProjectEditOpen(false)
     setRenaming(null)
@@ -435,11 +440,30 @@ export default function App() {
     triggerBezelGlow()
   }
 
-  function setShotFraming(panX: number) {
-    patchActive((item) => ({
-      ...item,
-      shots: item.shots.map((s, i) => (i === safeShot ? { ...s, pan_x: panX } : s)),
-    }))
+  useEffect(() => {
+    if (!sheet && !isDesktop()) setClipView('closed')
+  }, [sheet])
+
+  function openClip() {
+    setClipView('open')
+    if (!isDesktop()) setSheet('Clip')
+  }
+
+  function closeClip() {
+    setClipView('closed')
+    setSheet((now) => (now === 'Clip' ? null : now))
+  }
+
+  function replaceFromMedia() {
+    setClipView('replacing')
+    if (!isDesktop()) setSheet('Media')
+  }
+
+  function removeSelectedShot() {
+    if (!current || current.shots.length < 2) return
+    pushUndo(variations)
+    applyShots(deleteShot(current.shots, safeShot))
+    setShot(Math.max(0, safeShot - (safeShot === current.shots.length - 1 ? 1 : 0)))
   }
 
   function applyAutoDirect() {
@@ -534,6 +558,9 @@ export default function App() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
         jumpToShot(safeShot + 1)
+      } else if (e.key === 'Escape' && clipView !== 'closed' && !sheet) {
+        if (clipView === 'replacing') setClipView('open')
+        else closeClip()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -875,11 +902,39 @@ export default function App() {
       playingClip={playingClip}
       selectedShotNumber={safeShot + 1}
       onExcluded={(ids) => project && changeExcluded(project.id, ids)}
-      onPick={replaceShot}
+      onPick={(clip) => {
+        replaceShot(clip)
+        if (clipView !== 'replacing') return
+        setClipView('open')
+        if (sheet === 'Media') setSheet('Clip')
+      }}
       onClips={setClips}
       onManage={() => setSheet('More')}
     />
   )
+
+  const selectedShot = clipView !== 'closed' ? current?.shots[safeShot] : undefined
+  const clipPanel = (compact: boolean) =>
+    selectedShot &&
+    current && (
+      <ClipPanel
+        shot={selectedShot}
+        index={safeShot}
+        count={current.shots.length}
+        clip={clips.find((c) => c.id === selectedShot.clip)}
+        at={lengths.slice(0, safeShot).reduce((sum, n) => sum + n, 0)}
+        duration={lengths[safeShot] ?? 0}
+        lookFilter={resolveVideoFilter(current.filter ?? style?.video_filter)}
+        onBeginEdit={beginShotEdit}
+        onPatch={(patch) => applyShots(patchShot(current.shots, safeShot, patch))}
+        onPrev={() => jumpToShot(safeShot - 1)}
+        onNext={() => jumpToShot(safeShot + 1)}
+        onSwap={() => swapSingleShot(safeShot)}
+        onReplace={replaceFromMedia}
+        onRemove={removeSelectedShot}
+        onDone={compact ? undefined : closeClip}
+      />
+    )
 
   const canRender = Boolean(project && !render.running && footage.length)
   const renderCount = Math.max(variations.length, 1)
@@ -1371,37 +1426,6 @@ export default function App() {
 
                   {/* Right Viryl transport action pills (wraps cleanly on narrow viewports, zero clipping) */}
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    {/* Per-shot framing (pan_x) for landscape clips */}
-                    <div
-                      className="hidden h-[28px] shrink-0 items-center gap-0.5 rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] pl-2 md:flex"
-                      title={`Framing for shot ${safeShot + 1}`}
-                    >
-                      <span className="pr-1 text-[9px] font-semibold tracking-[0.12em] whitespace-nowrap text-white/40 uppercase">Frame</span>
-                      {(
-                        [
-                          ['L', 0],
-                          ['C', 0.5],
-                          ['R', 1],
-                        ] as const
-                      ).map(([label, value]) => {
-                        const on = Math.abs((current.shots[safeShot]?.pan_x ?? 0.5) - value) < 0.01
-                        return (
-                          <button
-                            key={label}
-                            type="button"
-                            aria-pressed={on}
-                            aria-label={`Frame shot ${safeShot + 1} ${label === 'L' ? 'left' : label === 'C' ? 'center' : 'right'}`}
-                            onClick={() => setShotFraming(value)}
-                            className={`h-full w-6 rounded-[6px] text-[10px] font-semibold transition ${
-                              on ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        )
-                      })}
-                    </div>
-
                     <button
                       type="button"
                       disabled={undoStack.length === 0}
@@ -1461,7 +1485,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={rebeatSync}
-                        className="hidden h-[28px] shrink-0 items-center rounded-lg border border-[#00c884]/35 bg-[#00c884]/10 px-2.5 text-[10px] font-semibold tracking-[0.06em] whitespace-nowrap text-[#00c884] uppercase md:inline-flex"
+                        className="inline-flex h-[28px] shrink-0 items-center rounded-lg border border-[#00c884]/35 bg-[#00c884]/10 px-2.5 text-[10px] font-semibold tracking-[0.06em] whitespace-nowrap text-[#00c884] uppercase"
                       >
                         Rebeat Sync
                       </button>
@@ -1512,13 +1536,12 @@ export default function App() {
                   secondMarkers={secondMarkers}
                   beatTicks={beatTicks}
                   shuffleKey={shuffleKey}
-                  edited={timelineEdited}
                   onSelect={(index) => jumpToShot(index)}
+                  onOpen={openClip}
                   onSeekShare={(share) => player.seek(trim.start + share * totalDuration)}
                   onBeginEdit={beginShotEdit}
                   onChange={applyShots}
                   onSwap={swapSingleShot}
-                  onRebeat={rebeatSync}
                 />
               </div>
             </>
@@ -1562,8 +1585,27 @@ export default function App() {
         </main>
 
         {/* Right Panel: Media (273.5px exact Viryl width) */}
-        <aside className="hidden min-h-0 w-[273px] shrink-0 flex-col border-l border-white/[0.12] bg-[#0a0a0c] p-4 md:flex">
-          {media}
+        <aside className="hidden min-h-0 w-[273px] shrink-0 flex-col border-l border-white/[0.12] bg-[#0a0a0c] md:flex">
+          {clipView === 'open' && selectedShot && (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">{clipPanel(false)}</div>
+          )}
+          <div className={`min-h-0 flex-1 flex-col p-4 ${clipView === 'open' && selectedShot ? 'hidden' : 'flex'}`}>
+            {clipView === 'replacing' && (
+              <div className="mb-3 flex items-center gap-2 rounded-xl border border-[#00c884]/35 bg-[#00c884]/[0.08] px-3 py-2">
+                <span className="min-w-0 flex-1 text-[10.5px] leading-snug text-white/80">
+                  Pick footage for <span className="font-semibold text-white">shot {safeShot + 1}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setClipView('open')}
+                  className="shrink-0 text-[9.5px] font-semibold tracking-[0.16em] text-white/55 uppercase transition hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+            {media}
+          </div>
         </aside>
       </div>
 
@@ -1612,6 +1654,7 @@ export default function App() {
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-5">
               {sheet === 'Look' && (lookColumn ?? <p className="text-sm text-white/45">Add a song first.</p>)}
+              {sheet === 'Clip' && (clipPanel(true) || <p className="text-sm text-white/45">Tap a clip on the timeline.</p>)}
               {sheet === 'Song' && songColumn}
               {sheet === 'Media' && <div className="h-[60dvh]">{media}</div>}
               {sheet === 'Words' &&

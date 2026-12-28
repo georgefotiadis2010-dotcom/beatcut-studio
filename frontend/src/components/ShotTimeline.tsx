@@ -3,10 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { thumbUrl, type Clip } from '../api'
 import { FILTER_PRESETS, resolveVideoFilter } from '../web/filters'
 import {
-  SPEEDS,
   deleteShot,
   insertShot,
-  patchShot,
   reorderShots,
   replaceShotClip,
   resizeCut,
@@ -28,13 +26,13 @@ type Props = {
   secondMarkers: { sec: number; pct: number }[]
   beatTicks: number[]
   shuffleKey: number
-  edited: boolean
   onSelect: (index: number) => void
+  /** The user clicked a clip, so its settings should come up. */
+  onOpen: (index: number) => void
   onSeekShare: (share: number) => void
   onBeginEdit: () => void
   onChange: (shots: ShotEdit[]) => void
   onSwap: (index: number) => void
-  onRebeat: () => void
 }
 
 type Drag =
@@ -57,13 +55,12 @@ export default function ShotTimeline({
   secondMarkers,
   beatTicks,
   shuffleKey,
-  edited,
   onSelect,
+  onOpen,
   onSeekShare,
   onBeginEdit,
   onChange,
   onSwap,
-  onRebeat,
 }: Props) {
   const strip = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<number | null>(null)
@@ -75,7 +72,6 @@ export default function ShotTimeline({
   shotsRef.current = shots
   const total = Math.max(0.1, trim.end - trim.start)
   const durations = shotDurations(shots, lengths)
-  const current = shots[selected]
 
   const timeAt = (clientX: number) => {
     const el = strip.current
@@ -159,86 +155,6 @@ export default function ShotTimeline({
 
   return (
     <div className="space-y-2">
-      {current && (
-        <div className="flex min-h-[34px] flex-wrap items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#101012] px-2 py-1">
-          <span className="px-1 text-[10px] font-semibold tracking-[0.12em] text-white/45 uppercase">
-            Shot {selected + 1}
-          </span>
-          <div className="inline-flex h-[26px] items-center overflow-hidden rounded-md border border-white/[0.1] bg-[#161618]">
-            {SPEEDS.map((speed) => {
-              const on = Math.abs(shotSpeed(current) - speed) < 0.01
-              return (
-                <button
-                  key={speed}
-                  type="button"
-                  onClick={() => edit(patchShot(shots, selected, { speed }))}
-                  className={`h-full px-1.5 text-[10px] font-medium tabular-nums transition ${
-                    on ? 'bg-[#2a2a2e] text-white' : 'text-white/45 hover:text-white/80'
-                  }`}
-                >
-                  {speed}×
-                </button>
-              )
-            })}
-          </div>
-          <button
-            type="button"
-            aria-pressed={Boolean(current.reverse)}
-            onClick={() => edit(patchShot(shots, selected, { reverse: !current.reverse, freeze: false }))}
-            className={`h-[26px] rounded-md border px-2 text-[10px] font-semibold tracking-[0.08em] uppercase transition ${
-              current.reverse
-                ? 'border-white/30 bg-white text-[#09090b]'
-                : 'border-white/[0.1] bg-[#161618] text-white/60 hover:text-white'
-            }`}
-          >
-            Reverse
-          </button>
-          <button
-            type="button"
-            aria-pressed={Boolean(current.freeze)}
-            onClick={() => edit(patchShot(shots, selected, { freeze: !current.freeze }))}
-            className={`h-[26px] rounded-md border px-2 text-[10px] font-semibold tracking-[0.08em] uppercase transition ${
-              current.freeze
-                ? 'border-white/30 bg-white text-[#09090b]'
-                : 'border-white/[0.1] bg-[#161618] text-white/60 hover:text-white'
-            }`}
-          >
-            Freeze
-          </button>
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {FILTER_PRESETS.map((preset) => {
-              const on = resolveVideoFilter(current.filter) === preset.id
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.label}
-                  onClick={() =>
-                    edit(patchShot(shots, selected, { filter: preset.id === 'none' ? undefined : preset.id }))
-                  }
-                  className={`h-[26px] shrink-0 rounded-md border px-2 text-[10px] font-medium transition ${
-                    on
-                      ? 'border-white/30 bg-white/[0.12] text-white'
-                      : 'border-white/[0.08] bg-transparent text-white/45 hover:text-white/80'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              )
-            })}
-          </div>
-          {edited && (
-            <button
-              type="button"
-              onClick={onRebeat}
-              className="ml-auto h-[26px] rounded-md border border-[#00c884]/35 bg-[#00c884]/10 px-2 text-[10px] font-semibold tracking-[0.08em] text-[#00c884] uppercase"
-            >
-              Rebeat Sync
-            </button>
-          )}
-        </div>
-      )}
-
       <div className="overflow-x-auto rounded-[6px] border border-white/[0.10] bg-[#09090b]">
         <div
           ref={strip}
@@ -293,6 +209,7 @@ export default function ShotTimeline({
                     if ((event.target as HTMLElement).closest('button, [data-cut], [data-insert]')) return
                     event.stopPropagation()
                     onSelect(i)
+                    onOpen(i)
                     begin({ kind: 'move', from: i, over: i })
                   }}
                   onDragOver={(event) => {
@@ -311,6 +228,7 @@ export default function ShotTimeline({
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault()
                       onSelect(i)
+                      onOpen(i)
                     }
                   }}
                   className="group relative min-w-0 overflow-hidden transition-[filter,transform] duration-150"
@@ -334,7 +252,7 @@ export default function ShotTimeline({
                   {(shotSpeed(item) !== 1 || item.reverse || item.freeze || item.filter) && (
                     <span className="pointer-events-none absolute top-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[8.5px] font-semibold tracking-[0.04em] text-white/90 uppercase">
                       {item.freeze ? 'Freeze' : item.reverse ? 'Rev' : `${shotSpeed(item)}×`}
-                      {item.filter ? ` · ${item.filter}` : ''}
+                      {item.filter ? ` · ${FILTER_PRESETS.find((f) => f.id === resolveVideoFilter(item.filter))?.label}` : ''}
                     </span>
                   )}
                   {dropOver === i && (
@@ -457,7 +375,7 @@ export default function ShotTimeline({
         </div>
       </div>
       <p className="px-0.5 text-[10px] text-white/35">
-        Drag a clip to move it. Drag a cut to lengthen or shorten. Drop footage on a clip to replace it.
+        Click a clip to edit it. Drag a clip to move it. Drag a cut to lengthen or shorten. Drop footage on a clip to replace it.
         {durations.length ? ` · ${round(durations.reduce((a, b) => a + b, 0))}s` : ''}
       </p>
     </div>
