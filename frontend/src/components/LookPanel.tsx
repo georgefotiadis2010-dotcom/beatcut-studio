@@ -75,7 +75,7 @@ const PRESET_HOOKS = [
   'turn your volume up for this second',
 ]
 
-function rangeFillStyle(value: number, min: number, max: number): CSSProperties {
+export function rangeFillStyle(value: number, min: number, max: number): CSSProperties {
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))
   return { '--range-pct': `${pct}%` } as CSSProperties
 }
@@ -88,7 +88,7 @@ function ScopeTag({ label }: { label: string }) {
   )
 }
 
-function Switch({
+export function Switch({
   id,
   on,
   onChange,

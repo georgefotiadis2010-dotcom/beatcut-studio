@@ -53,6 +53,8 @@ type Props = {
   showRebeat?: boolean
   onSelect: (index: number) => void
   onSelectOnly?: (index: number) => void
+  /** The user clicked a clip, so its settings should come up. */
+  onOpen?: (index: number) => void
   onSeekShare: (share: number) => void
   onBeginEdit: () => void
   onChange: (shots: ShotEdit[]) => void
@@ -142,6 +144,7 @@ export default function ShotTimeline({
   showRebeat = false,
   onSelect,
   onSelectOnly,
+  onOpen,
   onSeekShare,
   onBeginEdit,
   onChange,
@@ -403,8 +406,9 @@ export default function ShotTimeline({
     }
     const finish = () => {
       const state = dragRef.current
-      if (state?.kind === 'move' && !state.moved && onSelectOnly) {
-        onSelect(state.from)
+      if (state?.kind === 'move' && !state.moved) {
+        if (onSelectOnly) onSelect(state.from)
+        onOpen?.(state.from)
       }
       dragRef.current = null
       setDrag(null)
@@ -419,7 +423,7 @@ export default function ShotTimeline({
       window.removeEventListener('pointercancel', finish)
       window.removeEventListener('blur', finish)
     }
-  }, [drag, beats, trim.start, trim.end, total, onBeginEdit, onChange, onSeekShare, onSelect, onSelectOnly])
+  }, [drag, beats, trim.start, trim.end, total, onBeginEdit, onChange, onSeekShare, onSelect, onSelectOnly, onOpen])
 
   const begin = (next: Drag, event?: React.PointerEvent<HTMLElement>) => {
     committed.current = false
@@ -948,6 +952,7 @@ export default function ShotTimeline({
                     if (event.key === 'Enter') {
                       event.preventDefault()
                       onSelect(i)
+                      onOpen?.(i)
                     } else if (event.key === 'Delete' || event.key === 'Backspace') {
                       event.preventDefault()
                       event.stopPropagation()
