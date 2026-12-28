@@ -286,6 +286,52 @@ body {
   background-color: rgba(255, 255, 255, 0.18);
 }
 
+@keyframes viryl-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.viryl-popover {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #111113;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.88);
+}
+
+.viryl-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.viryl-toast {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(17, 17, 19, 0.96);
+  box-shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: viryl-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .viryl-ring-el,
   .viryl-cta-outer,
@@ -296,5 +342,8 @@ body {
   .viryl-filter-halo {
     animation: none;
     opacity: 0;
+  }
+  .viryl-toast {
+    animation: none;
   }
 }

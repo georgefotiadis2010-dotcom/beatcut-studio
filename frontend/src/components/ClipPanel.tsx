@@ -4,7 +4,7 @@ import { thumbUrl, type Clip } from '../api'
 import { SPEEDS, shotSpeed, type ShotEdit } from '../shots'
 import { formatTime } from '../trim'
 import { FILTER_PRESETS, resolveVideoFilter, type ActiveVideoFilter } from '../web/filters'
-import { Label, Switch, rangeFillStyle } from './LookPanel'
+import { Switch, rangeFillStyle } from './LookPanel'
 
 type Props = {
   shot: ShotEdit
@@ -32,6 +32,10 @@ const FRAMES = [
   ['Center', 0.5],
   ['Right', 1],
 ] as const
+
+function Label({ children }: { children: string }) {
+  return <span className="block text-[9px] font-semibold tracking-[0.28em] text-white/55 uppercase">{children}</span>
+}
 
 const segment = (on: boolean) =>
   `min-w-0 flex-1 rounded-[6px] py-1.5 text-[8.5px] font-semibold tracking-[0.08em] tabular-nums uppercase transition-all ${

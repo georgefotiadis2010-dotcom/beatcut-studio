@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Film,
   HelpCircle,
   Layers,
@@ -17,6 +18,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Shuffle,
   SlidersHorizontal,
@@ -71,7 +73,18 @@ import StyleTab from './components/StyleTab'
 import TrimEditor from './components/TrimEditor'
 import VideoStage from './components/VideoStage'
 import { autoDirect, buildBeatPlan, FPS, iterateFromWinner, lookFor, shotsFor, toFrames } from './plan'
-import { customTimeline, deleteShot, patchShot, shotDurations, stampDurations, type ShotEdit } from './shots'
+import {
+  applySeamlessLoopTail,
+  customTimeline,
+  deleteShot,
+  duplicateShot,
+  patchShot,
+  rebeatDurations,
+  shotDurations,
+  splitShot,
+  stampDurations,
+  type ShotEdit,
+} from './shots'
 import { formatTime, windowAt, type Trim } from './trim'
 import { useLoopPlayer } from './useLoopPlayer'
 import { useRender } from './useRender'
@@ -95,6 +108,33 @@ const PACING_OPTIONS: { value: Style['cut_density']; label: string }[] = [
   { value: '1', label: '1×' },
   { value: '2', label: '2×' },
 ]
+
+type HistoryEntry = {
+  variations: Variation[]
+  excluded: string[]
+  active: number
+  shot: number
+}
+
+const TRANSITION_LABELS: Record<string, string> = {
+  flash: 'Flash',
+  zoom: 'Zoom',
+  glitch: 'Glitch',
+  dip: 'Dip',
+  none: 'Cut',
+}
+
+function shotIndexAt(songTime: number, trim: Trim, lengths: number[]): number {
+  if (!lengths.length) return 0
+  const t = songTime - trim.start
+  let at = 0
+  let index = 0
+  while (index < lengths.length - 1 && t >= at + lengths[index]) {
+    at += lengths[index]
+    index++
+  }
+  return index
+}
 
 // Viryl's 3 signature starting variations when creating a fresh batch
 const INITIAL_PRESETS: Partial<Variation>[] = [
@@ -186,7 +226,10 @@ export default function App() {
   const [excluded, setExcluded] = useState<string[]>([])
   const [clips, setClips] = useState<Clip[]>([])
   const [variations, setVariations] = useState<Variation[]>([])
-  const [undoStack, setUndoStack] = useState<{ variations: Variation[]; excluded: string[] }[]>([])
+  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([])
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([])
+  const [toast, setToast] = useState<{ message: string; undo?: boolean } | null>(null)
+  const [autoDirectSummary, setAutoDirectSummary] = useState<string | null>(null)
   const [active, setActive] = useState(0)
   const [shot, setShot] = useState(0)
   const [shuffleKey, setShuffleKey] = useState(0)
@@ -218,6 +261,58 @@ export default function App() {
   const rimElRef = useRef<HTMLDivElement>(null)
   const projectMenuRef = useRef<HTMLDivElement>(null)
   const helpRef = useRef<HTMLDivElement>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const autoDirectTimerRef = useRef<number | null>(null)
+  const saveTimerRef = useRef<number | null>(null)
+  const loadedProjectIdRef = useRef<string | null>(null)
+  const variationUidMap = useRef<WeakMap<Variation, string>>(new WeakMap())
+  const nextUidRef = useRef(1)
+  const latestRef = useRef({
+    project: null as Project | null,
+    trim: null as Trim | null,
+    style: null as Style | null,
+    variations: [] as Variation[],
+    excluded: [] as string[],
+    active: 0,
+    shot: 0,
+    undoStack: [] as HistoryEntry[],
+    redoStack: [] as HistoryEntry[],
+  })
+  const shortcutRef = useRef<{
+    onKeyDown: (e: KeyboardEvent) => void
+  }>({ onKeyDown: () => {} })
+
+  function getVarKey(v: Variation): string {
+    let key = variationUidMap.current.get(v)
+    if (!key) {
+      key = `v-${nextUidRef.current++}`
+      variationUidMap.current.set(v, key)
+    }
+    return key
+  }
+
+  function carryUid(prev: Variation, next: Variation): Variation {
+    const key = variationUidMap.current.get(prev)
+    if (key) variationUidMap.current.set(next, key)
+    return next
+  }
+
+  function showToast(message: string, undo = false) {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    setToast({ message, undo })
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, undo ? 5000 : 2800)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+      if (autoDirectTimerRef.current !== null) window.clearTimeout(autoDirectTimerRef.current)
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    }
+  }, [])
 
   const render = useRender(project?.id ?? null)
   const player = useLoopPlayer(project ? audioUrl(project.id) : '', trim, muted)
@@ -233,6 +328,27 @@ export default function App() {
   const playingClip = current?.shots[safeShot]?.clip ?? null
   const totalDuration = trim ? Math.max(0.1, trim.end - trim.start) : 0
   const playProgress = trim ? Math.min(100, Math.max(0, ((clock - trim.start) / totalDuration) * 100)) : 0
+  const usedClipIds = useMemo(
+    () => (current ? Array.from(new Set(current.shots.map((s) => s.clip))) : []),
+    [current],
+  )
+  const clipDurations = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (const c of clips) map[c.id] = c.duration
+    return map
+  }, [clips])
+
+  latestRef.current = {
+    project,
+    trim,
+    style,
+    variations,
+    excluded,
+    active,
+    shot: safeShot,
+    undoStack,
+    redoStack,
+  }
 
   const beatTicks = useMemo(() => {
     if (!project || !trim) return []
@@ -272,7 +388,7 @@ export default function App() {
     )
   }, [])
 
-  // Dismiss popovers cleanly on outside click / Escape
+  // Dismiss popovers cleanly on outside click
   useEffect(() => {
     if (!projectMenuOpen && !projectEditOpen && !helpOpen) return
     const onDown = (e: PointerEvent) => {
@@ -284,37 +400,66 @@ export default function App() {
         setHelpOpen(false)
       }
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setProjectMenuOpen(false)
-        setProjectEditOpen(false)
-        setHelpOpen(false)
-        setRenaming(null)
-      }
-    }
     document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('pointerdown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [projectMenuOpen, projectEditOpen, helpOpen])
 
-  function pushUndo(snapshot: Variation[], excludedSnapshot = excluded) {
-    setUndoStack((stack) => [...stack.slice(-24), { variations: snapshot, excluded: excludedSnapshot }])
+  function pushUndo(
+    snapshot: Variation[] = latestRef.current.variations,
+    excludedSnapshot: string[] = latestRef.current.excluded,
+    activeSnapshot: number = latestRef.current.active,
+    shotSnapshot: number = latestRef.current.shot,
+  ) {
+    setUndoStack((stack) => [
+      ...stack.slice(-29),
+      { variations: snapshot, excluded: excludedSnapshot, active: activeSnapshot, shot: shotSnapshot },
+    ])
+    setRedoStack([])
+  }
+
+  function applyHistoryEntry(entry: HistoryEntry) {
+    const clampedActive = Math.max(0, Math.min(entry.active, Math.max(0, entry.variations.length - 1)))
+    const maxShot = Math.max(0, (entry.variations[clampedActive]?.shots.length ?? 1) - 1)
+    setVariations(entry.variations)
+    setActive(clampedActive)
+    setShot(Math.max(0, Math.min(entry.shot, maxShot)))
+    const latest = latestRef.current
+    if (latest.project && entry.excluded.join(',') !== latest.excluded.join(',')) {
+      changeExcluded(latest.project.id, entry.excluded)
+    }
   }
 
   function handleUndo() {
-    setUndoStack((stack) => {
-      if (!stack.length) return stack
-      const previous = stack[stack.length - 1]
-      setVariations(previous.variations)
-      setActive((n) => Math.max(0, Math.min(n, previous.variations.length - 1)))
-      if (project && previous.excluded.join(',') !== excluded.join(',')) {
-        changeExcluded(project.id, previous.excluded)
-      }
-      return stack.slice(0, -1)
-    })
+    const latest = latestRef.current
+    if (!latest.undoStack.length) return
+    const previous = latest.undoStack[latest.undoStack.length - 1]
+    const currentEntry: HistoryEntry = {
+      variations: latest.variations,
+      excluded: latest.excluded,
+      active: latest.active,
+      shot: latest.shot,
+    }
+    setUndoStack(latest.undoStack.slice(0, -1))
+    setRedoStack([...latest.redoStack.slice(-29), currentEntry])
+    applyHistoryEntry(previous)
+    if (toast?.undo) setToast(null)
+  }
+
+  function handleRedo() {
+    const latest = latestRef.current
+    if (!latest.redoStack.length) return
+    const nextEntry = latest.redoStack[latest.redoStack.length - 1]
+    const currentEntry: HistoryEntry = {
+      variations: latest.variations,
+      excluded: latest.excluded,
+      active: latest.active,
+      shot: latest.shot,
+    }
+    setRedoStack(latest.redoStack.slice(0, -1))
+    setUndoStack([...latest.undoStack.slice(-29), currentEntry])
+    applyHistoryEntry(nextEntry)
   }
 
   function changeTrim(id: string, next: Trim) {
@@ -322,8 +467,19 @@ export default function App() {
     saveTrim(id, next).then(() => setError(null), fail)
   }
 
-  async function changeStyle(id: string, next: Style) {
+  async function changeStyle(id: string, next: Style, opts?: { skipLoopToast?: boolean }) {
+    const turningOnLoop = Boolean(next.seamless_loop && !style?.seamless_loop)
     setStyle(next)
+    if (turningOnLoop && current && current.shots.length >= 2) {
+      const looped = applySeamlessLoopTail(current.shots, lengths, clipDurations)
+      if (looped !== current.shots) {
+        pushUndo()
+        patchActive((item) => ({ ...item, shots: looped }))
+        if (!opts?.skipLoopToast) {
+          showToast('Last clip matched to first frame for a seamless loop', true)
+        }
+      }
+    }
     unsaved.current = { id, style: next }
     if (saving.current) return
     saving.current = true
@@ -341,20 +497,38 @@ export default function App() {
   }
 
   function open(next: Project) {
+    // Flush any pending debounced variation save for the previous project before switching
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+      const prev = latestRef.current
+      if (prev.project && prev.project.id !== next.id && prev.variations.length && loadedProjectIdRef.current === prev.project.id) {
+        void saveVariations(prev.project.id, prev.variations, prev.active).catch(fail)
+      }
+    }
+    loadedProjectIdRef.current = next.id
     localStorage.setItem(LAST_PROJECT, next.id)
     setProject(next)
     setStyle(next.style)
     setExcluded(next.excluded_clips ?? [])
     setVariations(next.variations ?? [])
     setUndoStack([])
+    setRedoStack([])
+    setAutoDirectSummary(null)
     setActive(Math.max(0, Math.min(next.active_variation ?? 0, Math.max(0, (next.variations?.length ?? 1) - 1))))
     setShot(0)
     setClipView('closed')
     setProjectMenuOpen(false)
     setProjectEditOpen(false)
     setRenaming(null)
-    if (next.trim_start !== null && next.trim_end !== null) setTrim({ start: next.trim_start, end: next.trim_end })
-    else changeTrim(next.id, windowAt(next, next.suggested_start, 30))
+    if (next.trim_start !== null && next.trim_end !== null) {
+      setTrim({ start: next.trim_start, end: next.trim_end })
+      setClock(next.trim_start)
+    } else {
+      const win = windowAt(next, next.suggested_start, 30)
+      changeTrim(next.id, win)
+      setClock(win.start)
+    }
   }
 
   useEffect(() => {
@@ -385,46 +559,102 @@ export default function App() {
   }, [project?.id, trim?.start, trim?.end, style?.cut_density, footage, beatLengths.join(',')])
 
   useEffect(() => {
-    if (!project || !variations.length) return
-    const timer = setTimeout(() => {
-      saveVariations(project.id, variations, active).catch(fail)
+    if (!project || !variations.length || loadedProjectIdRef.current !== project.id) return
+    const targetId = project.id
+    const timer = window.setTimeout(() => {
+      saveTimerRef.current = null
+      if (loadedProjectIdRef.current === targetId) {
+        saveVariations(targetId, variations, active).catch(fail)
+      }
     }, 250)
-    return () => clearTimeout(timer)
+    saveTimerRef.current = timer
+    return () => {
+      window.clearTimeout(timer)
+      if (saveTimerRef.current === timer) saveTimerRef.current = null
+    }
   }, [project?.id, variations, active])
 
+  // Sync playhead smoothly ONLY while playing (stops idle 60fps re-renders across the workspace)
   useEffect(() => {
     if (!trim) return
+    setClock(player.position())
+    if (!player.playing) return
     let frame = 0
     const tick = () => {
-      setClock(player.position())
+      const pos = player.position()
+      setClock((prev) => (Math.abs(prev - pos) > 0.004 ? pos : prev))
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [trim, player.position])
+  }, [trim, player.playing, player.position])
 
   useEffect(() => {
-    if (!trim || !lengths.length) return
-    const t = clock - trim.start
-    let at = 0
-    let index = 0
-    while (index < lengths.length - 1 && t >= at + lengths[index]) {
-      at += lengths[index]
-      index++
-    }
-    setShot((now) => (player.playing ? index : now))
+    if (!trim || !lengths.length || !player.playing) return
+    const index = shotIndexAt(clock, trim, lengths)
+    setShot((now) => (now === index ? now : index))
   }, [clock, trim, lengths, player.playing])
+
+  function seekAndSync(songTime: number) {
+    if (!trim) return
+    const clamped = Math.max(trim.start, Math.min(trim.end - 0.001, songTime))
+    player.seek(clamped)
+    setClock(clamped)
+    if (lengths.length) setShot(shotIndexAt(clamped, trim, lengths))
+  }
 
   function jumpToShot(index: number) {
     if (!trim || !current) return
     const clamped = Math.max(0, Math.min(index, current.shots.length - 1))
     setShot(clamped)
     const at = lengths.slice(0, clamped).reduce((sum, n) => sum + n, 0)
-    player.seek(trim.start + at)
+    const target = Math.max(trim.start, Math.min(trim.end - 0.001, trim.start + at))
+    player.seek(target)
+    setClock(target)
   }
 
   function toggleStar(index: number) {
-    setVariations((list) => list.map((item, i) => (i === index ? { ...item, starred: !item.starred } : item)))
+    setVariations((list) =>
+      list.map((item, i) => (i === index ? carryUid(item, { ...item, starred: !item.starred }) : item)),
+    )
+  }
+
+  function addVariation() {
+    if (!style || variations.length >= 50 || !footage.length) return
+    pushUndo()
+    const made = makeVariation(style, footage, lengths, variations.length + 1)
+    const next = style.seamless_loop && made.shots.length >= 2
+      ? { ...made, shots: applySeamlessLoopTail(made.shots, lengths, clipDurations) }
+      : made
+    setVariations((list) => [...list, next])
+    setActive(variations.length)
+    triggerBezelGlow()
+  }
+
+  function duplicateVariation(index = active) {
+    const source = variations[index]
+    if (!source || variations.length >= 50) return
+    pushUndo()
+    const copy: Variation = {
+      ...source,
+      starred: false,
+      shots: source.shots.map((s) => ({ ...s })),
+    }
+    const nextList = [...variations]
+    nextList.splice(index + 1, 0, copy)
+    setVariations(nextList)
+    setActive(index + 1)
+    triggerBezelGlow()
+    showToast(`Duplicated variation ${String(index + 1).padStart(2, '0')}`)
+  }
+
+  function deleteVariation(index: number) {
+    if (variations.length <= 1) return
+    pushUndo()
+    const next = variations.filter((_, idx) => idx !== index)
+    setVariations(next)
+    setActive((curr) => Math.max(0, Math.min(curr > index ? curr - 1 : curr, next.length - 1)))
+    showToast(`Deleted variation ${String(index + 1).padStart(2, '0')}`, true)
   }
 
   /** Keep the winner's look/filter/hook and roll fresh footage cuts for it. */
@@ -434,41 +664,53 @@ export default function App() {
     if (!room) return
     const fresh = iterateFromWinner(current, footage, lengths, Math.min(5, room))
     if (!fresh.length) return
-    pushUndo(variations)
+    pushUndo()
     setVariations((list) => [...list, ...fresh])
     setActive(variations.length)
     triggerBezelGlow()
+    showToast(`Added ${fresh.length} fresh variations`)
   }
 
-  useEffect(() => {
-    if (!sheet && !isDesktop()) setClipView('closed')
-  }, [sheet])
-
-  function openClip() {
-    setClipView('open')
-    if (!isDesktop()) setSheet('Clip')
-  }
-
-  function closeClip() {
-    setClipView('closed')
-    setSheet((now) => (now === 'Clip' ? null : now))
-  }
-
-  function replaceFromMedia() {
-    setClipView('replacing')
-    if (!isDesktop()) setSheet('Media')
-  }
-
-  function removeSelectedShot() {
-    if (!current || current.shots.length < 2) return
-    pushUndo(variations)
-    applyShots(deleteShot(current.shots, safeShot))
-    setShot(Math.max(0, safeShot - (safeShot === current.shots.length - 1 ? 1 : 0)))
+  function clearSelectedShotFilter() {
+    if (!current || current.shots[safeShot]?.filter === undefined) return
+    pushUndo()
+    patchActive((item) => ({
+      ...item,
+      shots: item.shots.map((s, i) => {
+        if (i !== safeShot) return s
+        const { filter: _removed, ...rest } = s
+        return rest
+      }),
+    }))
   }
 
   function applyAutoDirect() {
     if (!project || !style) return
-    void changeStyle(project.id, autoDirect(project, style))
+    const next = autoDirect(project, style)
+    const wasLoop = Boolean(style.seamless_loop)
+    void changeStyle(project.id, next, { skipLoopToast: true })
+    if (wasLoop && next.seamless_loop && current && current.shots.length >= 2) {
+      const looped = applySeamlessLoopTail(current.shots, lengths, clipDurations)
+      if (looped !== current.shots) {
+        pushUndo()
+        patchActive((item) => ({ ...item, shots: looped }))
+      }
+    }
+    const parts = [
+      TRANSITION_LABELS[next.transition ?? 'none'] ?? next.transition,
+      next.speed_ramp ? 'Ramp' : null,
+      next.seamless_loop ? 'Loop' : null,
+      next.auto_color_match ? 'Match' : null,
+      next.beat_zoom ? 'Beat Zoom' : null,
+    ].filter(Boolean)
+    const summary = parts.join(' · ')
+    setAutoDirectSummary(summary)
+    showToast(`Auto-Direct: ${summary}`)
+    if (autoDirectTimerRef.current !== null) window.clearTimeout(autoDirectTimerRef.current)
+    autoDirectTimerRef.current = window.setTimeout(() => {
+      setAutoDirectSummary(null)
+      autoDirectTimerRef.current = null
+    }, 6000)
   }
 
   async function runBatch(draft: boolean) {
@@ -513,7 +755,11 @@ export default function App() {
   function doShuffle() {
     if (!footage.length || !lengths.length) return
     pushUndo(variations)
-    patchActive((item) => ({ ...item, shots: shotsFor(footage, lengths) }))
+    const raw = shotsFor(footage, lengths)
+    const shots = style?.seamless_loop && raw.length >= 2
+      ? applySeamlessLoopTail(raw, lengths, clipDurations)
+      : raw
+    patchActive((item) => ({ ...item, shots }))
     setShuffleKey((k) => k + 1)
   }
 
@@ -526,46 +772,157 @@ export default function App() {
   }
 
   function rebeatSync() {
-    if (!footage.length || !beatLengths.length) return
-    pushUndo(variations)
-    patchActive((item) => ({ ...item, shots: shotsFor(footage, beatLengths) }))
-    setShot(0)
+    if (!current || !beatLengths.length) return
+    const snapped = rebeatDurations(current.shots, beatLengths, footage)
+    pushUndo()
+    patchActive((item) => ({ ...item, shots: snapped }))
+    setShot((s) => Math.max(0, Math.min(s, snapped.length - 1)))
+    showToast('Re-synced durations to beat grid', true)
   }
 
-  // Studio keyboard shortcuts (Space, S, M, Cmd/Ctrl+Z, ArrowLeft/Right)
-  useEffect(() => {
+  function splitCurrentShot() {
     if (!project || !trim || !current) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-      if (target?.isContentEditable) return
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        handleUndo()
-        return
-      }
-      if (e.code === 'Space') {
-        e.preventDefault()
-        player.toggle()
-      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault()
-        doShuffle()
-      } else if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey) {
-        setMuted((on) => !on)
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault()
-        jumpToShot(safeShot - 1)
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault()
-        jumpToShot(safeShot + 1)
-      } else if (e.key === 'Escape' && clipView !== 'closed' && !sheet) {
-        if (clipView === 'replacing') setClipView('open')
-        else closeClip()
-      }
+    const atInTrim = Math.max(0, clock - trim.start)
+    const next = splitShot(current.shots, safeShot, atInTrim, project.beats, trim.start, trim.end)
+    if (next === current.shots) {
+      showToast('Move playhead inside shot to split')
+      return
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  })
+    pushUndo()
+    patchActive((item) => ({ ...item, shots: next }))
+    showToast(`Split Shot #${safeShot + 1}`, true)
+  }
+
+  function deleteCurrentShot() {
+    if (!current || current.shots.length <= 1) return
+    const next = deleteShot(current.shots, safeShot)
+    if (next === current.shots) return
+    pushUndo()
+    patchActive((item) => ({ ...item, shots: next }))
+    setShot(Math.max(0, Math.min(safeShot, next.length - 1)))
+    showToast(`Removed Shot #${safeShot + 1}`, true)
+  }
+
+  useEffect(() => {
+    if (!sheet && !isDesktop()) setClipView('closed')
+  }, [sheet])
+
+  function openClip() {
+    setClipView('open')
+    if (!isDesktop()) setSheet('Clip')
+  }
+
+  function closeClip() {
+    setClipView('closed')
+    setSheet((now) => (now === 'Clip' ? null : now))
+  }
+
+  function replaceFromMedia() {
+    setClipView('replacing')
+    if (!isDesktop()) setSheet('Media')
+  }
+
+  function duplicateCurrentShot() {
+    if (!project || !trim || !current) return
+    const next = duplicateShot(current.shots, safeShot, project.beats, trim.start, trim.end)
+    if (next === current.shots) {
+      showToast('Shot too short to duplicate')
+      return
+    }
+    pushUndo()
+    patchActive((item) => ({ ...item, shots: next }))
+    showToast(`Duplicated Shot #${safeShot + 1}`, true)
+  }
+
+  // Keep latest handlers in a ref so the window keydown listener attaches ONCE (no 60fps churn)
+  shortcutRef.current.onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (renaming !== null) {
+        setRenaming(null)
+      } else if (projectMenuOpen || projectEditOpen || helpOpen) {
+        setProjectMenuOpen(false)
+        setProjectEditOpen(false)
+        setHelpOpen(false)
+      } else if (batchOpen && !batchRunning) {
+        setBatchOpen(false)
+      } else if (exportsOpen) {
+        setExportsOpen(false)
+      } else if (sheet) {
+        setSheet(null)
+      } else if (clipView === 'replacing') {
+        setClipView('open')
+      } else if (clipView === 'open') {
+        closeClip()
+      }
+      return
+    }
+
+    if (!project || !trim || !current) return
+    const target = e.target as HTMLElement | null
+    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+    if (target?.isContentEditable) return
+
+    const mod = e.metaKey || e.ctrlKey
+    const key = e.key.toLowerCase()
+
+    if (mod && ((key === 'z' && e.shiftKey) || key === 'y')) {
+      e.preventDefault()
+      handleRedo()
+      return
+    }
+    if (mod && key === 'z' && !e.shiftKey) {
+      e.preventDefault()
+      handleUndo()
+      return
+    }
+    if (mod) return
+
+    if (e.code === 'Space') {
+      e.preventDefault()
+      player.toggle()
+    } else if (key === 's') {
+      e.preventDefault()
+      doShuffle()
+    } else if (key === 'b') {
+      e.preventDefault()
+      splitCurrentShot()
+    } else if (key === 'd') {
+      e.preventDefault()
+      duplicateCurrentShot()
+    } else if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault()
+      deleteCurrentShot()
+    } else if (key === 'm') {
+      setMuted((on) => !on)
+    } else if (e.key === 'ArrowLeft' && e.shiftKey) {
+      e.preventDefault()
+      seekAndSync(clock - 1)
+    } else if (e.key === 'ArrowRight' && e.shiftKey) {
+      e.preventDefault()
+      seekAndSync(clock + 1)
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      jumpToShot(safeShot - 1)
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      jumpToShot(safeShot + 1)
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault()
+      setTimelineZoom((z) => Math.max(1, Math.round((z - 0.25) * 100) / 100))
+    } else if (e.key === '=' || e.key === '+') {
+      e.preventDefault()
+      setTimelineZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))
+    } else if (e.key === '0') {
+      e.preventDefault()
+      setTimelineZoom(1)
+    }
+  }
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => shortcutRef.current.onKeyDown(e)
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [])
 
   async function upload(file: File) {
     setUploading(true)
@@ -590,18 +947,23 @@ export default function App() {
   }
 
   function patchActive(change: (item: Variation) => Variation) {
-    setVariations((list) => list.map((item, i) => (i === active ? change(item) : item)))
+    setVariations((list) => list.map((item, i) => (i === active ? carryUid(item, change(item)) : item)))
+  }
+
+  function replaceShotAt(index: number, clip: Clip) {
+    if (!current || !lengths[index]) return
+    pushUndo()
+    const speed = current.shots[index]?.speed ?? 1
+    const room = Math.max(0, clip.duration - lengths[index] * speed - 0.1)
+    patchActive((item) => ({
+      ...item,
+      shots: item.shots.map((s, i) => (i === index ? { ...s, clip: clip.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
+    }))
+    showToast(`Replaced Shot #${index + 1}`, true)
   }
 
   function replaceShot(clip: Clip) {
-    if (!current || !lengths[safeShot]) return
-    pushUndo(variations)
-    const speed = current.shots[safeShot]?.speed ?? 1
-    const room = Math.max(0, clip.duration - lengths[safeShot] * speed - 0.1)
-    patchActive((item) => ({
-      ...item,
-      shots: item.shots.map((s, i) => (i === safeShot ? { ...s, clip: clip.id, start: Math.round(Math.random() * room * 1000) / 1000 } : s)),
-    }))
+    replaceShotAt(safeShot, clip)
   }
 
   function swapSingleShot(index: number) {
@@ -665,7 +1027,7 @@ export default function App() {
         : 'Studio'
 
   const lookColumn = project && style && current && (
-    <div className="relative flex min-h-full flex-col gap-4 pb-14">
+    <div className="relative flex min-h-full flex-col gap-4 pb-20">
       {/* PROJECT selector + EDIT (moved from top bar into left panel, exact Viryl layout) */}
       <div ref={projectMenuRef} className="relative">
         <div className="mb-2 flex items-center justify-between">
@@ -833,6 +1195,10 @@ export default function App() {
         onStyle={(next) => changeStyle(project.id, next)}
         onPatch={(changes) => patchActive((item) => ({ ...item, ...changes }))}
         onAutoDirect={applyAutoDirect}
+        autoDirectSummary={autoDirectSummary}
+        selectedShotIndex={safeShot}
+        selectedShotFilter={current.shots[safeShot]?.filter}
+        onClearShotFilter={clearSelectedShotFilter}
       />
 
       {/* Secondary studio links */}
@@ -847,7 +1213,7 @@ export default function App() {
       </div>
 
       {/* Floating centered MORE SETTINGS pill (exact Viryl left-rail footer) */}
-      <div className="pointer-events-none sticky bottom-0 -mx-4 -mb-4 mt-auto flex justify-center bg-gradient-to-t from-[#09090b] via-[#09090b]/85 to-transparent pt-7 pb-3">
+      <div className="pointer-events-none sticky bottom-0 -mx-4 -mb-4 mt-auto flex justify-center bg-gradient-to-t from-[#09090b] via-[#09090b]/80 to-transparent pt-4 pb-3">
         <button
           type="button"
           onClick={() => setSheet('More')}
@@ -900,6 +1266,8 @@ export default function App() {
     <MediaPanel
       excluded={excluded}
       playingClip={playingClip}
+      activeShotClipId={playingClip}
+      usedClipIds={usedClipIds}
       selectedShotNumber={safeShot + 1}
       onExcluded={(ids) => project && changeExcluded(project.id, ids)}
       onPick={(clip) => {
@@ -931,7 +1299,7 @@ export default function App() {
         onNext={() => jumpToShot(safeShot + 1)}
         onSwap={() => swapSingleShot(safeShot)}
         onReplace={replaceFromMedia}
-        onRemove={removeSelectedShot}
+        onRemove={deleteCurrentShot}
         onDone={compact ? undefined : closeClip}
       />
     )
@@ -939,27 +1307,47 @@ export default function App() {
   const canRender = Boolean(project && !render.running && footage.length)
   const renderCount = Math.max(variations.length, 1)
   const doneCount = render.status?.videos.length ?? 0
+  const renderShare = render.running && render.status
+    ? Math.min(100, Math.round(((render.status.current - 1 + render.status.progress) / Math.max(1, render.status.total)) * 100))
+    : 0
 
-  /** Horizontal Variations row matching real Viryl Studio (lower-left of center stage). */
+  /** Horizontal Variations row: floating lower-left side on md+ desktop, inline strip on mobile (zero clipping). */
   const variationCards = (compact: boolean) => (
-    <div className="flex flex-col gap-2">
-      <span className="flex items-baseline gap-1.5 pl-0.5">
-        <span className="text-[9.5px] font-semibold tracking-[0.2em] text-white/50 uppercase">Variations</span>
-        <span className="text-[9px] font-semibold tabular-nums text-white/65">
-          {variations.length}
-          <span className="text-white/30">/50</span>
+    <div className={`flex flex-col gap-1.5 ${compact ? 'w-full' : ''}`}>
+      <div className="flex items-center gap-1.5 pl-0.5">
+        <span className="flex items-baseline gap-1">
+          <span className="text-[9.5px] font-semibold tracking-[0.2em] text-white/50 uppercase">Variations</span>
+          <span className="text-[9px] font-semibold tabular-nums text-white/65">
+            {variations.length}
+            <span className="text-white/30">/50</span>
+          </span>
         </span>
+        <button
+          type="button"
+          onClick={() => duplicateVariation(active)}
+          disabled={!current || variations.length >= 50}
+          title="Duplicate active variation"
+          aria-label="Duplicate active variation"
+          className="inline-flex size-[20px] items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-white/60 transition hover:border-white/35 hover:text-white disabled:opacity-30"
+        >
+          <Copy size={9.5} aria-hidden />
+        </button>
         <button
           type="button"
           onClick={iterateWinner}
           disabled={!footage.length || variations.length >= 50}
           title="Keep this version's look and roll 5 fresh cuts"
-          className="ml-1 inline-flex items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.04] px-2 py-[3px] text-[8.5px] font-semibold tracking-[0.12em] text-white/70 uppercase transition hover:border-white/35 hover:text-white disabled:opacity-35"
+          className="inline-flex h-[20px] items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.04] px-2 text-[8.5px] font-semibold tracking-[0.08em] text-white/70 uppercase transition hover:border-white/35 hover:text-white disabled:opacity-35"
         >
-          <Repeat2 size={10} aria-hidden /> Iterate ×5
+          <Repeat2 size={9} aria-hidden /> ×5
         </button>
-      </span>
-      <div className={`flex flex-row items-center gap-2 overflow-x-auto pb-1 ${compact ? 'max-w-full' : 'max-w-[190px] lg:max-w-[230px] xl:max-w-[265px] 2xl:max-w-[290px]'}`}>
+      </div>
+
+      <div
+        className={`flex flex-row items-center gap-2 overflow-x-auto pb-1 scrollbar-hide ${
+          compact ? 'max-w-full' : 'max-w-[190px] lg:max-w-[235px] xl:max-w-[275px] 2xl:max-w-[300px]'
+        }`}
+      >
         {variations.map((v, i) => {
           const isActive = i === active
           const thumb = v.shots[0]?.clip
@@ -967,9 +1355,10 @@ export default function App() {
           const cfg = captions[vLook]
           const mode = v.show ?? style?.show ?? 'lyrics'
           const color = v.invert ? '#ffffff' : (v.color ?? style?.text_color ?? '#ffffff')
+          const hasFilter = Boolean(v.filter && v.filter !== 'none')
           return (
             <button
-              key={i}
+              key={getVarKey(v)}
               type="button"
               aria-pressed={isActive}
               aria-label={`Variation ${i + 1}`}
@@ -980,11 +1369,11 @@ export default function App() {
                 }
               }}
               className={`group relative block shrink-0 transition-all duration-200 active:scale-95 ${
-                compact ? 'h-[78px] w-[46px]' : 'h-[91.5px] w-[53.5px]'
+                compact ? 'h-[78px] w-[46px]' : 'h-[88px] w-[52px]'
               } rounded-[10px] ${
                 isActive
                   ? 'border-2 border-white p-[2px] shadow-[0_10px_28px_-10px_rgba(0,0,0,0.95)]'
-                  : 'border border-white/[0.12] opacity-55 hover:opacity-90'
+                  : 'border border-white/[0.12] opacity-60 hover:opacity-95'
               }`}
             >
               <span className="relative block size-full overflow-hidden rounded-[7px] bg-[#141416]">
@@ -1004,7 +1393,8 @@ export default function App() {
                     {(cfg.sample?.[0] ?? 'Aa').slice(0, 4).toUpperCase()}
                   </span>
                 )}
-                <span className="absolute inset-x-0 bottom-1 text-center text-[9.5px] font-bold tabular-nums text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                <span className="absolute inset-x-0 bottom-1 flex items-center justify-center gap-1 text-[9.5px] font-bold tabular-nums text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                  {hasFilter && <span className="size-1.5 rounded-full bg-[#00c884]" title={`Filter: ${v.filter}`} />}
                   {String(i + 1).padStart(2, '0')}
                 </span>
                 {variations.length > 1 && (
@@ -1015,26 +1405,18 @@ export default function App() {
                     title={`Delete variation ${i + 1}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      setVariations((list) => {
-                        if (list.length <= 1) return list
-                        const next = list.filter((_, idx) => idx !== i)
-                        setActive((curr) => Math.max(0, Math.min(curr > i ? curr - 1 : curr, next.length - 1)))
-                        return next
-                      })
+                      deleteVariation(i)
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault()
                         e.stopPropagation()
-                        setVariations((list) => {
-                          if (list.length <= 1) return list
-                          const next = list.filter((_, idx) => idx !== i)
-                          setActive((curr) => Math.max(0, Math.min(curr > i ? curr - 1 : curr, next.length - 1)))
-                          return next
-                        })
+                        deleteVariation(i)
                       }
                     }}
-                    className="absolute top-1 left-1 flex size-[16px] items-center justify-center rounded-full bg-black/65 text-white/75 opacity-0 backdrop-blur-xs transition group-hover:opacity-100 hover:bg-red-500/80 hover:text-white focus-visible:opacity-100"
+                    className={`absolute top-1 left-1 flex size-[16px] items-center justify-center rounded-full bg-black/70 text-white/80 backdrop-blur-xs transition hover:bg-red-500/85 hover:text-white focus-visible:opacity-100 ${
+                      isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                    }`}
                   >
                     <X size={10} aria-hidden />
                   </span>
@@ -1055,7 +1437,7 @@ export default function App() {
                       toggleStar(i)
                     }
                   }}
-                  className={`absolute top-1 right-1 flex size-[16px] items-center justify-center rounded-full bg-black/55 backdrop-blur-xs transition ${
+                  className={`absolute top-1 right-1 flex size-[16px] items-center justify-center rounded-full bg-black/60 backdrop-blur-xs transition ${
                     v.starred ? 'text-[#ffd15f]' : 'text-white/55 hover:text-white'
                   }`}
                 >
@@ -1069,18 +1451,12 @@ export default function App() {
           type="button"
           aria-label="Add variation"
           disabled={!style || variations.length >= 50 || !footage.length}
-          onClick={() => {
-            if (!style) return
-            const next = makeVariation(style, footage, lengths, variations.length + 1)
-            setVariations((list) => [...list, next])
-            setActive(variations.length)
-            triggerBezelGlow()
-          }}
+          onClick={addVariation}
           className={`flex shrink-0 items-center justify-center rounded-[10px] border border-dotted border-white/25 bg-white/[0.015] text-white/45 transition hover:border-white/50 hover:text-white disabled:opacity-30 ${
-            compact ? 'h-[78px] w-[46px]' : 'h-[91.5px] w-[53.5px]'
+            compact ? 'h-[78px] w-[46px]' : 'h-[88px] w-[52px]'
           }`}
         >
-          <Plus size={16} aria-hidden />
+          <Plus size={15} aria-hidden />
         </button>
       </div>
     </div>
@@ -1195,21 +1571,26 @@ export default function App() {
               <HelpCircle size={15} aria-hidden />
             </button>
             {helpOpen && (
-              <div className="absolute right-0 top-full z-30 mt-2 w-60 rounded-xl border border-white/[0.12] bg-[#111113] p-3.5 text-[11px] text-white/70 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
+              <div className="viryl-popover absolute right-0 top-full z-30 mt-2 w-64 rounded-xl p-3.5 text-[11px] text-white/70">
                 <p className="mb-2 text-[9.5px] font-semibold tracking-[0.2em] text-white/45 uppercase">Shortcuts</p>
                 <div className="space-y-1.5">
                   {[
                     ['Space', 'Play / Pause'],
                     ['S', 'Shuffle shots'],
+                    ['B', 'Split shot at playhead'],
+                    ['D', 'Duplicate shot'],
+                    ['⌫ / Del', 'Remove selected shot'],
                     ['M', 'Mute / Unmute'],
                     ['← / →', 'Prev / Next shot'],
-                    ['⌘ / Ctrl + Z', 'Undo shot edit'],
+                    ['⇧ + ← / →', 'Jump ±1s'],
+                    ['− / = / 0', 'Timeline zoom / Fit'],
+                    ['⌘ / Ctrl + Z', 'Undo'],
+                    ['⌘⇧Z / Ctrl+Y', 'Redo'],
+                    ['Esc', 'Close overlay'],
                   ].map(([k, desc]) => (
                     <div key={k} className="flex items-center justify-between gap-2">
                       <span className="text-white/55">{desc}</span>
-                      <kbd className="rounded border border-white/[0.12] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[9.5px] text-white/85">
-                        {k}
-                      </kbd>
+                      <kbd className="viryl-kbd whitespace-nowrap">{k}</kbd>
                     </div>
                   ))}
                 </div>
@@ -1235,13 +1616,23 @@ export default function App() {
             onClick={() => {
               setExportsOpen(true)
             }}
-            className="inline-flex h-[34px] items-center gap-2 rounded-full border border-white/[0.10] bg-[#141416] px-3.5 text-[12px] font-medium text-white/90 transition hover:border-white/25"
+            className="relative inline-flex h-[34px] items-center gap-2 overflow-hidden rounded-full border border-white/[0.10] bg-[#141416] px-3.5 text-[12px] font-medium text-white/90 transition hover:border-white/25"
           >
-            <span>Tasks</span>
-            <span className="text-[11px] text-white/45 tabular-nums">
-              {project ? (render.running ? 'rendering…' : doneCount > 0 ? `${doneCount} done` : `${renderCount} ready`) : 'idle'}
+            {render.running && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 left-0 bg-[#00c884]/15 transition-[width] duration-300"
+                style={{ width: `${renderShare}%` }}
+              />
+            )}
+            <span className="relative z-[1] flex items-center gap-1.5">
+              {render.running && <span className="size-1.5 animate-pulse rounded-full bg-[#00c884]" aria-hidden />}
+              <span>Tasks</span>
             </span>
-            <ChevronDown size={12} className="text-white/45" aria-hidden />
+            <span className="relative z-[1] text-[11px] text-white/50 tabular-nums">
+              {project ? (render.running ? `${renderShare}%` : doneCount > 0 ? `${doneCount} done` : `${renderCount} ready`) : 'idle'}
+            </span>
+            <ChevronDown size={12} className="relative z-[1] text-white/45" aria-hidden />
           </button>
         </div>
       </header>
@@ -1274,11 +1665,11 @@ export default function App() {
         <main className="flex min-w-0 flex-1 flex-col bg-[#09090b]">
           {project && style && trim && current ? (
             <>
-              {/* Upper Preview Area: Horizontal Variations (lower-left) + Titanium Device Bezel */}
-              <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-3 py-4 md:px-5">
+              {/* Upper Preview Area: Lower-left Horizontal Variations + Centered Titanium Device Bezel */}
+              <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-3 py-3 md:px-5">
                 <div aria-hidden className="pointer-events-none absolute inset-0 viryl-dot-ground viryl-dots-fade-top opacity-[0.14]" />
 
-                {/* Desktop Horizontal Variations Row (lower-left side, keeping full vertical space for preview) */}
+                {/* Desktop Horizontal Variations Row (lower-left corner, clear of phone bezel) */}
                 <div className="hidden md:block absolute bottom-4 left-4 z-[2]">{variationCards(false)}</div>
 
                 {/* Viryl Titanium Phone Bezel + Filter-Switch 45° Halftone Glow Pulse */}
@@ -1357,7 +1748,11 @@ export default function App() {
                             }}
                           />
                           <span className="relative z-[1] text-[10px] font-semibold tracking-[0.22em] whitespace-nowrap text-white/95 uppercase">
-                            Render video
+                            {render.running
+                              ? `Rendering ${renderShare}%`
+                              : renderCount === 1
+                                ? 'Render video'
+                                : `Render ${renderCount}`}
                           </span>
                         </button>
                       </div>
@@ -1365,8 +1760,36 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Mobile Horizontal Variation Strip */}
-                <div className="relative z-[1] w-full max-w-sm md:hidden">{variationCards(true)}</div>
+                {/* Compact Horizontal Variation Strip (mobile only) */}
+                <div className="relative z-[1] w-full max-w-md md:hidden">{variationCards(true)}</div>
+
+                {/* Floating non-blocking Undo / Status Toast (anchored cleanly inside preview stage) */}
+                {toast && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="viryl-toast absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-3.5 py-2 text-[11px] font-medium text-white/90"
+                  >
+                    <span className="whitespace-nowrap">{toast.message}</span>
+                    {toast.undo && undoStack.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleUndo}
+                        className="rounded-full bg-[#00c884]/15 px-2 py-0.5 text-[10px] font-semibold text-[#00c884] uppercase transition hover:bg-[#00c884]/25"
+                      >
+                        Undo
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Dismiss notice"
+                      onClick={() => setToast(null)}
+                      className="text-white/45 transition hover:text-white"
+                    >
+                      <X size={12} aria-hidden />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Viryl Bottom Docked Transport + Bordered Timeline */}
@@ -1385,10 +1808,7 @@ export default function App() {
                     <button
                       type="button"
                       aria-label="Back to the start"
-                      onClick={() => {
-                        player.seek(trim.start)
-                        setShot(0)
-                      }}
+                      onClick={() => seekAndSync(trim.start)}
                       className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 transition hover:bg-white/[0.08] hover:text-white active:scale-95"
                     >
                       <RotateCcw size={13} />
@@ -1416,6 +1836,16 @@ export default function App() {
                         onChange={(e) => setTimelineZoom(Number(e.target.value))}
                         className="viryl-range w-16 cursor-pointer xl:w-20"
                       />
+                      {timelineZoom > 1.01 && (
+                        <button
+                          type="button"
+                          onClick={() => setTimelineZoom(1)}
+                          title="Fit timeline (0)"
+                          className="rounded border border-white/[0.12] bg-white/[0.05] px-1.5 py-0.5 text-[9px] font-semibold text-white/70 tabular-nums transition hover:border-white/30 hover:text-white"
+                        >
+                          1×
+                        </button>
+                      )}
                     </div>
 
                     <span className="ml-1 hidden shrink-0 whitespace-nowrap text-[10.5px] font-medium tabular-nums text-white/45 sm:inline">
@@ -1424,49 +1854,74 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* Right Viryl transport action pills (wraps cleanly on narrow viewports, zero clipping) */}
+                  {/* Right Viryl transport action pills (single clean row — Frame lives in shot bar below) */}
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
                     <button
                       type="button"
                       disabled={undoStack.length === 0}
                       onClick={handleUndo}
+                      title="Undo (⌘Z)"
                       className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-lg border border-white/[0.09] bg-[#141416] px-2 text-[9.5px] font-semibold tracking-[0.09em] whitespace-nowrap text-white/70 uppercase transition hover:border-white/25 hover:text-white disabled:opacity-35"
                     >
                       <Undo2 size={11} aria-hidden />
                       <span className="hidden sm:inline">Undo</span>
                     </button>
 
-                    <div className="inline-flex h-[28px] shrink-0 items-center overflow-hidden rounded-lg border border-white/[0.12] bg-[#141416]">
-                      <button
-                        type="button"
-                        onClick={doShuffle}
-                        className="inline-flex h-full items-center gap-1 px-2 text-[9.5px] font-semibold tracking-[0.09em] whitespace-nowrap text-white/85 uppercase transition hover:bg-white/[0.07] active:scale-95"
-                      >
-                        <Shuffle size={11} aria-hidden />
-                        Shuffle
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Effects & presets"
-                        onClick={() => setSheet('More')}
-                        className="flex h-full w-6 items-center justify-center border-l border-white/[0.09] text-white/50 transition hover:bg-white/[0.07] hover:text-white"
-                      >
-                        <SlidersHorizontal size={11} aria-hidden />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={redoStack.length === 0}
+                      onClick={handleRedo}
+                      title="Redo (⌘⇧Z)"
+                      aria-label="Redo"
+                      className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-[#141416] text-white/70 transition hover:border-white/25 hover:text-white disabled:opacity-35"
+                    >
+                      <Redo2 size={11} aria-hidden />
+                    </button>
 
-                    {/* Emerald Beat Synced pill with Prev / Next shot steppers */}
-                    <div className="inline-flex h-[28px] shrink-0 items-center overflow-hidden rounded-lg border border-[#00c884]/35 bg-[#00c884]/[0.10] text-[#00c884]">
-                      <span className="inline-flex items-center gap-1 px-2 text-[10px] font-semibold tracking-[0.02em] whitespace-nowrap">
-                        <Check size={11} aria-hidden />
-                        <span className="hidden sm:inline">Beat Synced</span>
-                        <span className="sm:hidden">Synced</span>
-                      </span>
+                    <button
+                      type="button"
+                      onClick={doShuffle}
+                      title="Shuffle shots (S)"
+                      className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-lg border border-white/[0.12] bg-[#141416] px-2.5 text-[9.5px] font-semibold tracking-[0.09em] whitespace-nowrap text-white/85 uppercase transition hover:bg-white/[0.07] active:scale-95"
+                    >
+                      <Shuffle size={11} aria-hidden />
+                      Shuffle
+                    </button>
+
+                    {/* Honest Beat Synced / Custom · Rebeat pill with Prev / Next shot steppers */}
+                    <div
+                      className={`inline-flex h-[28px] shrink-0 items-center overflow-hidden rounded-lg border ${
+                        timelineEdited
+                          ? 'border-amber-400/35 bg-amber-400/[0.10] text-amber-200'
+                          : 'border-[#00c884]/35 bg-[#00c884]/[0.10] text-[#00c884]'
+                      }`}
+                    >
+                      {timelineEdited ? (
+                        <button
+                          type="button"
+                          onClick={rebeatSync}
+                          title="Re-snap durations to beat grid while keeping your chosen clips"
+                          className="inline-flex h-full items-center gap-1 px-2 text-[10px] font-semibold tracking-[0.02em] whitespace-nowrap transition hover:bg-amber-400/15"
+                        >
+                          <RotateCcw size={10} aria-hidden />
+                          <span>Custom · Rebeat</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 text-[10px] font-semibold tracking-[0.02em] whitespace-nowrap">
+                          <Check size={11} aria-hidden />
+                          <span className="hidden sm:inline">Beat Synced</span>
+                          <span className="sm:hidden">Synced</span>
+                        </span>
+                      )}
                       <button
                         type="button"
                         aria-label="Previous shot"
                         onClick={() => jumpToShot(safeShot - 1)}
-                        className="flex h-full w-5 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
+                        className={`flex h-full w-5 items-center justify-center border-l transition ${
+                          timelineEdited
+                            ? 'border-amber-400/25 text-amber-200/80 hover:bg-amber-400/15 hover:text-amber-100'
+                            : 'border-[#00c884]/25 text-[#00c884]/80 hover:bg-[#00c884]/15 hover:text-[#00c884]'
+                        }`}
                       >
                         <ChevronLeft size={11} aria-hidden />
                       </button>
@@ -1474,51 +1929,53 @@ export default function App() {
                         type="button"
                         aria-label="Next shot"
                         onClick={() => jumpToShot(safeShot + 1)}
-                        className="flex h-full w-5 items-center justify-center border-l border-[#00c884]/25 text-[#00c884]/80 transition hover:bg-[#00c884]/15 hover:text-[#00c884]"
+                        className={`flex h-full w-5 items-center justify-center border-l transition ${
+                          timelineEdited
+                            ? 'border-amber-400/25 text-amber-200/80 hover:bg-amber-400/15 hover:text-amber-100'
+                            : 'border-[#00c884]/25 text-[#00c884]/80 hover:bg-[#00c884]/15 hover:text-[#00c884]'
+                        }`}
                       >
                         <ChevronRight size={11} aria-hidden />
                       </button>
                     </div>
 
                     {/* 0.5× | 1× | 2× Pacing speed pill */}
-                    {timelineEdited ? (
-                      <button
-                        type="button"
-                        onClick={rebeatSync}
-                        className="inline-flex h-[28px] shrink-0 items-center rounded-lg border border-[#00c884]/35 bg-[#00c884]/10 px-2.5 text-[10px] font-semibold tracking-[0.06em] whitespace-nowrap text-[#00c884] uppercase"
-                      >
-                        Rebeat Sync
-                      </button>
-                    ) : (
-                      <div className="hidden h-[28px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
-                        {PACING_OPTIONS.map((opt) => {
-                          const activeRate = style.cut_density === opt.value
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => changeStyle(project.id, { ...style, cut_density: opt.value })}
-                              className={`h-full rounded-[6px] px-1.5 text-[10px] font-medium whitespace-nowrap tabular-nums transition ${
-                                activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
+                    <div className="hidden h-[28px] shrink-0 items-center rounded-lg border border-white/[0.09] bg-[#141416] p-[2px] md:flex">
+                      {PACING_OPTIONS.map((opt) => {
+                        const activeRate = style.cut_density === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              void changeStyle(project.id, { ...style, cut_density: opt.value })
+                              if (timelineEdited) {
+                                showToast('Custom cuts kept — click Custom · Rebeat to re-snap pacing')
+                              }
+                            }}
+                            className={`h-full rounded-[6px] px-1.5 text-[10px] font-medium whitespace-nowrap tabular-nums transition ${
+                              activeRate ? 'bg-[#292929] text-white' : 'text-white/45 hover:text-white/75'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
 
-                    {/* Beat zoom quick toggle */}
+                    {/* Beat zoom pulse quick toggle */}
                     <button
                       type="button"
-                      title="Toggle beat zoom pulse"
+                      aria-pressed={Boolean(style.beat_zoom)}
+                      title="Toggle subtle zoom pulse on beats"
                       onClick={() => changeStyle(project.id, { ...style, beat_zoom: !style.beat_zoom })}
-                      className={`hidden h-[28px] shrink-0 items-center rounded-lg px-2 text-[10px] font-medium whitespace-nowrap transition lg:inline-flex ${
-                        style.beat_zoom ? 'text-white/85 hover:text-white' : 'text-white/35 hover:text-white/60'
+                      className={`hidden h-[28px] shrink-0 items-center rounded-lg border px-2 text-[9.5px] font-semibold tracking-[0.06em] whitespace-nowrap uppercase transition lg:inline-flex ${
+                        style.beat_zoom
+                          ? 'border-white/[0.16] bg-white/[0.07] text-white'
+                          : 'border-white/[0.07] bg-transparent text-white/40 hover:text-white/70'
                       }`}
                     >
-                      {style.beat_zoom ? 'Zoom' : 'Off'}
+                      Beat Zoom
                     </button>
                   </div>
                 </div>
@@ -1532,16 +1989,24 @@ export default function App() {
                   trim={trim}
                   zoom={timelineZoom}
                   playProgress={playProgress}
+                  playheadSec={Math.max(0, clock - trim.start)}
+                  playing={player.playing}
+                  globalFilter={current.filter ?? style.video_filter}
+                  showRebeat={false}
                   selected={safeShot}
                   secondMarkers={secondMarkers}
                   beatTicks={beatTicks}
                   shuffleKey={shuffleKey}
+                  edited={timelineEdited}
                   onSelect={(index) => jumpToShot(index)}
+                  onSelectOnly={(index) => setShot(Math.max(0, Math.min(index, current.shots.length - 1)))}
                   onOpen={openClip}
-                  onSeekShare={(share) => player.seek(trim.start + share * totalDuration)}
+                  onSeekShare={(share) => seekAndSync(trim.start + share * totalDuration)}
                   onBeginEdit={beginShotEdit}
                   onChange={applyShots}
+                  onDropClip={replaceShotAt}
                   onSwap={swapSingleShot}
+                  onRebeat={rebeatSync}
                 />
               </div>
             </>
@@ -1557,9 +2022,18 @@ export default function App() {
                 </h1>
                 <p className="mt-2 text-sm text-white/45">
                   {project
-                    ? 'Upload MP4 or MOV clips on the right to build your beat-synced cuts.'
+                    ? 'Upload MP4 or MOV clips to build your beat-synced cuts.'
                     : 'Upload a track, pick your 30-second section, style it, and render up to 50 variations.'}
                 </p>
+                {project && !footage.length && (
+                  <button
+                    type="button"
+                    onClick={() => setSheet('Media')}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[11px] font-semibold tracking-[0.1em] text-black uppercase transition hover:bg-zinc-200 md:hidden"
+                  >
+                    <Film size={13} aria-hidden /> Add footage
+                  </button>
+                )}
               </div>
               {!project && (
                 <div className="viryl-card w-full rounded-2xl bg-[#0d0d0d]/90 p-5">
@@ -1683,7 +2157,10 @@ export default function App() {
                       }
                       style={style}
                       onHookShown={() => {}}
-                      onLookShown={(look) => patchActive((item) => ({ ...item, look }))}
+                      onLookShown={(look) => {
+                        pushUndo()
+                        patchActive((item) => ({ ...item, look: resolveLook(look) }))
+                      }}
                       onChange={(next) => changeStyle(project.id, next)}
                     />
                   )}

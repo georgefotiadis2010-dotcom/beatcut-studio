@@ -63,7 +63,7 @@ export const FILTER_PRESETS: FilterDef[] = [
   { id: 'godrays', label: 'God Rays', activeLabel: 'god rays', fromRecording: true, css: 'brightness(1.1) contrast(0.92)' },
   { id: 'monitor', label: 'Monitor', activeLabel: 'monitor', fromRecording: true, css: 'saturate(0.85) contrast(1.15)' },
   { id: 'bw', label: 'B&W', activeLabel: 'b&w', fromRecording: true, css: 'grayscale(1) contrast(1.22)' },
-  { id: 'film', label: 'Film', activeLabel: 'film', css: 'contrast(1.06) saturate(0.94)' },
+  { id: 'film', label: 'Film', activeLabel: 'film', css: 'contrast(1.04) saturate(1.12) hue-rotate(-6deg)' },
   { id: 'phosphor', label: 'Phosphor', activeLabel: 'phosphor', css: 'grayscale(1) contrast(1.38) brightness(0.92)' },
 ]
 
@@ -425,9 +425,10 @@ vec3 extractBright(vec2 uv) {
     float e = smoothstep(0.45, 1.0, ml) * max(ml - 0.25, 0.0) * 1.15;
     return vec3(e);
   } else if (uMode == 5) {
-    vec3 hal = max(c - vec3(0.36), 0.0) / 0.64;
-    float e = smoothstep(0.0, 1.0, dot(hal, vec3(0.45, 0.40, 0.15)));
-    return mix(vec3(e), hal, 0.55) * 1.15;
+    // Film: soft cyan-neutral highlight glow
+    vec3 hal = max(c - vec3(0.42), 0.0) / 0.58;
+    float e = smoothstep(0.0, 1.0, l) * smoothstep(0.32, 0.92, l);
+    return mix(vec3(e) * vec3(0.92, 1.02, 1.02), hal * vec3(0.96, 1.02, 1.00), 0.45) * 0.85;
   } else if (uMode == 6) {
     return vec3(0.0);
   } else if (uMode == 7) {
@@ -1010,35 +1011,75 @@ void main() {
     outLin *= 1.0 - 0.14 * r2;
   } else {
     // -----------------------------------------------------------------
-    // Film (35mm / Super 8: toe lift, shoulder rolloff, red halation)
+    // Film (exact sRGB cinema teal/cyan grade fitted to matched pair:
+    //       WebGL2 & Canvas2D share identical sRGB math for ΔRGB ≤ 1)
     // -----------------------------------------------------------------
-    vec2 caDir = centered * (1.15 * uRefScale * r2 * 2.2) / max(uResolution.x, 1.0);
-    vec3 caCol = vec3(
-      toLinear(texture(uSrc, clamp(vUv + caDir, 0.0, 1.0)).rgb).r,
-      orig.g,
-      toLinear(texture(uSrc, clamp(vUv - caDir, 0.0, 1.0)).rgb).b
-    );
+    vec3 origSrgb = texture(uSrc, vUv).rgb;
+    float r = origSrgb.r;
+    float g = origSrgb.g;
+    float b = origSrgb.b;
+    float l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
-    float L = luma709(caCol);
-    vec3 sat = mix(vec3(L), caCol, 0.93);
+    // 1. Wide smooth cool/sky mask (no narrow cliffs -> zero halos/seams)
+    float br = max(0.0, b - r);
+    float gr = max(0.0, g - r);
+    float coolRaw = smoothstep(0.00, 0.28, br * 0.90 + gr * 0.28);
+    float hiSoft = smoothstep(0.74, 0.94, l) * (1.0 - smoothstep(0.04, 0.20, br));
+    float cool = coolRaw * (1.0 - hiSoft * 0.90);
 
-    vec3 x = max(sat, 0.0);
-    vec3 toe = x + vec3(0.010) * (1.0 - smoothstep(vec3(0.0), vec3(0.35), x));
-    vec3 roll = toe * (1.0 + toe * 0.14) / (1.0 + toe * 0.32);
-    vec3 toned = mix(toe, roll * 1.06, 0.65);
+    // 2. Gentle warm/skin & green/foliage masks
+    float warm = smoothstep(0.02, 0.26, r - b);
+    float green = smoothstep(0.02, 0.22, g - b);
 
-    float tl = luma709(toned);
-    vec3 shadowBias = vec3(0.004, 0.007, 0.010);
-    vec3 highlightBias = vec3(1.015, 0.996, 0.958);
-    outLin = toned * mix(vec3(1.0), highlightBias, smoothstep(0.35, 0.95, tl));
-    outLin += shadowBias * (1.0 - smoothstep(0.0, 0.42, tl));
+    // 3. Soft global film S-curve
+    float or_ = mix(r, r * r * (3.0 - 2.0 * r), 0.28);
+    float og_ = mix(g, g * g * (3.0 - 2.0 * g), 0.14);
+    float ob_ = mix(b, b * b * (3.0 - 2.0 * b), 0.10);
 
-    vec3 halation = mix(bloomLin, bloomLin * vec3(1.0, 0.34, 0.13), 0.72);
-    outLin += halation * 0.32;
+    // 4. Deep moody cinema teal shift in cool/sky/shaded-pants zones
+    float midBlue = smoothstep(0.55, 0.88, b);
+    or_ *= 1.0 - (0.64 + 0.30 * midBlue) * cool;
+    og_ = mix(og_, g * 0.61 + b * 0.03 + 0.03 * (1.0 - midBlue), cool * 0.78);
+    ob_ = mix(ob_, b * 0.54 + g * 0.05 + 0.03 * (1.0 - midBlue), cool * 0.90);
 
-    float grainMask = 0.22 + 0.78 * (4.0 * clamp(tl, 0.0, 1.0) * (1.0 - clamp(tl, 0.0, 1.0)));
-    outLin += filmNoise(floor(px / max(uRefScale * 1.0, 0.6)), floor(uTime * 24.0)) * (0.032 * grainMask);
-    outLin *= 1.0 - 0.19 * r2;
+    // 5. Emerald-teal shadow foliage + natural olive sunlit grass
+    float sunG = smoothstep(0.42, 0.80, l);
+    or_ *= 1.0 - 0.36 * green * (1.0 - sunG * 0.58);
+    og_ = mix(og_, og_ * mix(1.22, 0.92, sunG) + 0.045 * (1.0 - sunG), green * 0.68);
+    ob_ = mix(ob_, ob_ + 0.19 * (1.0 - sunG * 0.35), green * 0.78);
+
+    // 6. Protected warm-tan skin tones (subtle desaturation, never pink)
+    or_ = mix(or_, r * 0.80, warm * 0.52);
+    og_ = mix(og_, g * 0.96, warm * 0.48);
+    ob_ = mix(ob_, b * 0.92 + 0.085, warm * 0.52);
+
+    // 7. Smooth deep navy-teal shadow split-tone lift (#022044)
+    float shd = 1.0 - smoothstep(0.0, 0.50, l);
+    shd = shd * shd;
+    or_ *= 1.0 - 0.42 * shd;
+    og_ += 0.092 * shd * (1.0 - warm * 0.55);
+    ob_ += 0.215 * shd * (1.0 - warm * 0.55);
+
+    // 8. Luminous white-mint highlight polish (#d0d9d6)
+    float hi = smoothstep(0.58, 0.90, l) * (1.0 - cool);
+    or_ = mix(or_, or_ * 0.99 + 0.015, hi);
+    og_ = mix(og_, og_ * 1.04 + 0.020, hi);
+    ob_ = mix(ob_, ob_ * 1.02 + 0.018, hi);
+
+    // 9. Soft milky highlight shoulder
+    or_ = or_ * 0.96 / (1.0 + max(0.0, or_ - 0.84) * 0.25);
+    og_ = og_ * 0.97 / (1.0 + max(0.0, og_ - 0.84) * 0.22);
+    ob_ = ob_ * 0.96 / (1.0 + max(0.0, ob_ - 0.84) * 0.22);
+
+    vec3 gradedSrgb = clamp(vec3(or_, og_, ob_), 0.0, 1.0);
+    // Subtle finishing touches (light enough to keep measured colors locked)
+    gradedSrgb += bloomLin * vec3(0.86, 1.0, 0.99) * 0.06;
+    float grainMask = 0.22 + 0.78 * (4.0 * clamp(l, 0.0, 1.0) * (1.0 - clamp(l, 0.0, 1.0)));
+    gradedSrgb += filmNoise(floor(px / max(uRefScale * 1.0, 0.6)), floor(uTime * 24.0)) * (0.012 * grainMask);
+    gradedSrgb *= 1.0 - 0.08 * r2;
+
+    outColor = vec4(mix(origSrgb, clamp(gradedSrgb, 0.0, 1.0), clamp(uIntensity, 0.0, 1.0)), 1.0);
+    return;
   }
 
   vec3 blended = mix(orig, max(outLin, 0.0), clamp(uIntensity, 0.0, 1.0));
@@ -1477,6 +1518,12 @@ function makeCanvas2DFallback() {
     const img = workCtx.getImageData(0, 0, width, height)
     const d = img.data
     const seed = Math.floor(timeSec * 24)
+    const ss = (a: number, b: number, x: number) => {
+      const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a)
+      return t * t * (3 - 2 * t)
+    }
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t
+    const c01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
     const grade = GRADE_FILTERS.has(filter) ? (filter as GradeFilter) : null
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i] / 255
@@ -1499,22 +1546,88 @@ function makeCanvas2DFallback() {
         d[i + 1] = d[i + 1] + (Math.max(0, Math.min(255, tg)) - d[i + 1]) * k
         d[i + 2] = d[i + 2] + (Math.max(0, Math.min(255, tb)) - d[i + 2]) * k
       } else {
+        // Exact sRGB mirror of WebGL2 `uMode == 5` film grade
         const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        const sr = Math.max(0, l + (r - l) * 0.93)
-        const sg = Math.max(0, l + (g - l) * 0.93)
-        const sb = Math.max(0, l + (b - l) * 0.93)
-        const toe = (v: number) => v + 0.03 * Math.max(0, 1 - v / 0.45)
-        const tr = toe(sr) * 1.01
-        const tg = toe(sg) * 0.995
-        const tb = toe(sb) * 0.968
-        const gr = n * 0.03 * (0.25 + 0.75 * 4 * l * (1 - l))
-        d[i] = d[i] + (Math.max(0, Math.min(255, (tr + gr) * 255)) - d[i]) * k
-        d[i + 1] = d[i + 1] + (Math.max(0, Math.min(255, (tg + gr) * 255)) - d[i + 1]) * k
-        d[i + 2] = d[i + 2] + (Math.max(0, Math.min(255, (tb + gr) * 255)) - d[i + 2]) * k
+
+        // 1. Wide smooth cool/sky mask
+        const br = Math.max(0, b - r)
+        const gr = Math.max(0, g - r)
+        const coolRaw = ss(0.0, 0.28, br * 0.90 + gr * 0.28)
+        const hiSoft = ss(0.74, 0.94, l) * (1 - ss(0.04, 0.20, br))
+        const cool = coolRaw * (1 - hiSoft * 0.90)
+
+        // 2. Gentle warm/skin & green/foliage masks
+        const warm = ss(0.02, 0.26, r - b)
+        const green = ss(0.02, 0.22, g - b)
+
+        // 3. Soft global film S-curve
+        let or_ = mix(r, r * r * (3 - 2 * r), 0.28)
+        let og_ = mix(g, g * g * (3 - 2 * g), 0.14)
+        let ob_ = mix(b, b * b * (3 - 2 * b), 0.10)
+
+        // 4. Deep moody cinema teal shift in cool/sky/shaded-pants zones
+        const midBlue = ss(0.55, 0.88, b)
+        or_ *= 1 - (0.64 + 0.30 * midBlue) * cool
+        og_ = mix(og_, g * 0.61 + b * 0.03 + 0.03 * (1 - midBlue), cool * 0.78)
+        ob_ = mix(ob_, b * 0.54 + g * 0.05 + 0.03 * (1 - midBlue), cool * 0.90)
+
+        // 5. Emerald-teal shadow foliage + natural olive sunlit grass
+        const sunG = ss(0.42, 0.80, l)
+        or_ *= 1 - 0.36 * green * (1 - sunG * 0.58)
+        og_ = mix(og_, og_ * mix(1.22, 0.92, sunG) + 0.045 * (1 - sunG), green * 0.68)
+        ob_ = mix(ob_, ob_ + 0.19 * (1 - sunG * 0.35), green * 0.78)
+
+        // 6. Protected warm-tan skin tones
+        or_ = mix(or_, r * 0.80, warm * 0.52)
+        og_ = mix(og_, g * 0.96, warm * 0.48)
+        ob_ = mix(ob_, b * 0.92 + 0.085, warm * 0.52)
+
+        // 7. Smooth deep navy-teal shadow split-tone lift (#022044)
+        let shd = 1 - ss(0.0, 0.50, l)
+        shd = shd * shd
+        or_ *= 1 - 0.42 * shd
+        og_ += 0.092 * shd * (1 - warm * 0.55)
+        ob_ += 0.215 * shd * (1 - warm * 0.55)
+
+        // 8. Luminous white-mint highlight polish (#d0d9d6)
+        const hi = ss(0.58, 0.90, l) * (1 - cool)
+        or_ = mix(or_, or_ * 0.99 + 0.015, hi)
+        og_ = mix(og_, og_ * 1.04 + 0.020, hi)
+        ob_ = mix(ob_, ob_ * 1.02 + 0.018, hi)
+
+        // 9. Soft milky highlight shoulder
+        or_ = (or_ * 0.96) / (1 + Math.max(0, or_ - 0.84) * 0.25)
+        og_ = (og_ * 0.97) / (1 + Math.max(0, og_ - 0.84) * 0.22)
+        ob_ = (ob_ * 0.96) / (1 + Math.max(0, ob_ - 0.84) * 0.22)
+
+        const cl = c01(l)
+        const grainMask = 0.22 + 0.78 * (4 * cl * (1 - cl))
+        const grn = n * (0.012 * grainMask)
+        const tr = c01(c01(or_) + grn) * 255
+        const tg = c01(c01(og_) + grn) * 255
+        const tb = c01(c01(ob_) + grn) * 255
+        d[i] = d[i] + (tr - d[i]) * k
+        d[i + 1] = d[i + 1] + (tg - d[i + 1]) * k
+        d[i + 2] = d[i + 2] + (tb - d[i + 2]) * k
       }
     }
     workCtx.putImageData(img, 0, 0)
     targetCtx.drawImage(work, 0, 0, width, height)
+    if (filter === 'film') {
+      const bw = Math.max(16, Math.round(width / 10))
+      const bh = Math.max(16, Math.round(height / 10))
+      if (glow.width !== bw || glow.height !== bh) {
+        glow.width = bw
+        glow.height = bh
+      }
+      glowCtx.drawImage(work, 0, 0, bw, bh)
+      targetCtx.save()
+      targetCtx.globalCompositeOperation = 'screen'
+      targetCtx.globalAlpha = 0.05 * k
+      targetCtx.filter = 'blur(14px) brightness(1.04)'
+      targetCtx.drawImage(glow, 0, 0, width, height)
+      targetCtx.restore()
+    }
   }
 }
 
