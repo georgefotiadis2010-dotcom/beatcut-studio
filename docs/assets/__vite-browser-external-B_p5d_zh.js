@@ -1,1 +1,0 @@
-import{s as e}from"./backend-D_-fvbsK.js";export default e();
