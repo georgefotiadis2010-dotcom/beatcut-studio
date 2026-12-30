@@ -50,6 +50,19 @@ export type TrimSnapshot = {
   active_variation?: number
 }
 
+export type SavedPart = {
+  id: string
+  name: string
+  start: number
+  end: number
+  created_at?: number
+}
+
+export function trimKey(start: number, end: number): string {
+  const fmt = (n: number) => (Math.round(n * 10) / 10 || 0).toFixed(1)
+  return `${fmt(start)}-${fmt(end)}`
+}
+
 export type CaptionStyle = keyof typeof captions
 
 export type TransitionType = 'none' | 'flash' | 'zoom' | 'glitch' | 'dip'
@@ -127,6 +140,7 @@ export type Project = {
   variations?: Variation[]
   active_variation?: number
   trim_snapshots?: Record<string, TrimSnapshot>
+  saved_parts?: SavedPart[]
 }
 
 export type Variation = {
@@ -278,6 +292,8 @@ export function uploadClips(files: File[], packTag: string) {
 
 export const saveExcludedClips = (id: string, excluded: string[]) =>
   send<{ excluded: string[] }>('PUT', `/projects/${id}/clips`, { excluded })
+export const saveParts = (id: string, parts: SavedPart[]) =>
+  send<Project>('PUT', `/projects/${id}/parts`, { parts })
 export const saveVariations = (id: string, variations: Variation[], active: number) =>
   send<{ variations: Variation[]; active: number }>('PUT', `/projects/${id}/variations`, { variations, active })
 export const clipUrl = (id: string) => (IN_BROWSER ? blobUrl(`clip/${id}`) : `/api/clips/${id}/preview`)

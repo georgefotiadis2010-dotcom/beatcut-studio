@@ -13,7 +13,7 @@ import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from 
 import { customTimeline, shotDurations } from '../shots'
 import { Cancelled, renderVideo, toJpeg } from './render'
 import * as store from './store'
-import type { Recipe, StoredClip, StoredProject, StoredVideo, TrimSnapshot } from './store'
+import type { Recipe, SavedPart, StoredClip, StoredProject, StoredVideo, TrimSnapshot } from './store'
 
 const DEFAULT_STYLE: Style = {
   cut_density: '2', hook_text: '', more_hooks: [], hook_size: 84, hook_position: 'top',
@@ -30,6 +30,7 @@ const DEFAULT_STYLE: Style = {
 }
 
 const MAX_TRIM_SNAPSHOTS = 25
+const MAX_SAVED_PARTS = 50
 
 const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
 const extension = (name: string) => name.slice(name.lastIndexOf('.')).toLowerCase()
@@ -43,10 +44,22 @@ export const trimKey = (start: number, end: number) => {
   return `${s.toFixed(1)}-${e.toFixed(1)}`
 }
 
-function writeTrimSnapshot(
+export function pinnedTrimKeys(parts?: SavedPart[]): Set<string> {
+  const pinned = new Set<string>()
+  if (!parts) return pinned
+  for (const part of parts) {
+    if (Number.isFinite(part.start) && Number.isFinite(part.end)) {
+      pinned.add(trimKey(part.start, part.end))
+    }
+  }
+  return pinned
+}
+
+export function writeTrimSnapshot(
   existing: Record<string, TrimSnapshot> | undefined,
   key: string,
   patch: TrimSnapshot,
+  pinnedKeys?: Set<string>,
 ): Record<string, TrimSnapshot> {
   const next: Record<string, TrimSnapshot> = {}
   if (existing) {
@@ -58,10 +71,44 @@ function writeTrimSnapshot(
   next[key] = { ...prev, ...patch }
   const keys = Object.keys(next)
   while (keys.length > MAX_TRIM_SNAPSHOTS) {
-    const oldest = keys.shift()
-    if (oldest !== undefined) delete next[oldest]
+    const evictIdx = keys.findIndex((k) => !pinnedKeys?.has(k))
+    if (evictIdx === -1) break
+    const [oldest] = keys.splice(evictIdx, 1)
+    delete next[oldest]
   }
   return next
+}
+
+function validateSavedParts(raw: unknown, durationSec: number): SavedPart[] {
+  if (!Array.isArray(raw)) throw new Error('Parts must be a list.')
+  if (raw.length > MAX_SAVED_PARTS) throw new Error(`You can save up to ${MAX_SAVED_PARTS} parts per song.`)
+  const seenIds = new Set<string>()
+  return raw.map((item) => {
+    if (!item || typeof item !== 'object') throw new Error('Invalid saved part.')
+    const candidate = item as Record<string, unknown>
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : ''
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : ''
+    if (!id || id.length > 32) throw new Error('Each saved part needs an id between 1 and 32 characters.')
+    if (seenIds.has(id)) throw new Error('Saved part ids must be unique.')
+    seenIds.add(id)
+    if (!name || name.length > 60) throw new Error('Each saved part needs a name between 1 and 60 characters.')
+    const rawStart = Number(candidate.start)
+    const rawEnd = Number(candidate.end)
+    if (
+      !Number.isFinite(rawStart) || !Number.isFinite(rawEnd)
+      || rawStart < -0.05 || rawEnd > durationSec + 0.05
+    ) {
+      throw new Error('Saved part times must sit inside the song.')
+    }
+    const start = Math.max(0, rawStart)
+    const end = Math.min(rawEnd, durationSec)
+    if (start >= end) throw new Error('Saved part end time must be after its start time.')
+    const part: SavedPart = { id, name, start, end }
+    if (typeof candidate.created_at === 'number' && Number.isFinite(candidate.created_at)) {
+      part.created_at = candidate.created_at
+    }
+    return part
+  })
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
@@ -210,13 +257,14 @@ async function makeLyrics(id: string, model: WhisperModel, wholeSong: boolean): 
     const old = current.lyrics
     // Redoing one section keeps the lyrics already made for the rest of the song.
     saved = old && old.trim_start <= start && old.trim_end >= end ? replaceSection(old, words, start, end) : fresh
+    const pinned = pinnedTrimKeys(current.saved_parts)
     let snapshots = current.trim_snapshots
     const savedKey = trimKey(saved.trim_start, saved.trim_end)
     if (old) {
       const oldKey = trimKey(old.trim_start, old.trim_end)
-      if (oldKey !== savedKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: old })
+      if (oldKey !== savedKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: old }, pinned)
     }
-    snapshots = writeTrimSnapshot(snapshots, savedKey, { lyrics: saved })
+    snapshots = writeTrimSnapshot(snapshots, savedKey, { lyrics: saved }, pinned)
     const activeKey = current.trim_start !== null && current.trim_end !== null ? trimKey(current.trim_start, current.trim_end) : null
     const oldMatchesActive = Boolean(old && activeKey && trimKey(old.trim_start, old.trim_end) === activeKey)
     const shouldReplaceActive = wholeSong || !activeKey || activeKey === trimKey(start, end) || !oldMatchesActive
@@ -628,16 +676,17 @@ export async function handle(method: string, path: string, body: any): Promise<u
               ? trimKey(current.trim_start, current.trim_end)
               : null
             const newKey = trimKey(start, end)
+            const pinned = pinnedTrimKeys(current.saved_parts)
             let snapshots = current.trim_snapshots
             if (current.lyrics) {
               const lyricsKey = trimKey(current.lyrics.trim_start, current.lyrics.trim_end)
-              snapshots = writeTrimSnapshot(snapshots, lyricsKey, { lyrics: current.lyrics })
+              snapshots = writeTrimSnapshot(snapshots, lyricsKey, { lyrics: current.lyrics }, pinned)
             }
             if (oldKey && oldKey !== newKey && current.variations?.length) {
               snapshots = writeTrimSnapshot(snapshots, oldKey, {
                 variations: current.variations,
                 active_variation: current.active_variation ?? 0,
-              })
+              }, pinned)
             }
             const changes: Partial<StoredProject> = {
               trim_start: start,
@@ -687,11 +736,39 @@ export async function handle(method: string, path: string, body: any): Promise<u
                 current.trim_snapshots,
                 trimKey(current.trim_start, current.trim_end),
                 { variations, active_variation: active },
+                pinnedTrimKeys(current.saved_parts),
               )
             }
             return changes
           })
           return { variations, active }
+        }
+        case 'parts': {
+          const { project } = await store.modifyProject(id, (current) => {
+            const saved_parts = validateSavedParts(body?.parts, current.duration_sec)
+            const pinned = pinnedTrimKeys(saved_parts)
+            let snapshots = current.trim_snapshots
+            if (current.lyrics) {
+              const lKey = trimKey(current.lyrics.trim_start, current.lyrics.trim_end)
+              if (pinned.has(lKey)) {
+                snapshots = writeTrimSnapshot(snapshots, lKey, { lyrics: current.lyrics }, pinned)
+              }
+            }
+            if (current.trim_start !== null && current.trim_end !== null && current.variations?.length) {
+              const tKey = trimKey(current.trim_start, current.trim_end)
+              if (pinned.has(tKey)) {
+                snapshots = writeTrimSnapshot(snapshots, tKey, {
+                  variations: current.variations,
+                  active_variation: current.active_variation ?? 0,
+                }, pinned)
+              }
+            }
+            return {
+              saved_parts,
+              ...(snapshots ? { trim_snapshots: snapshots } : {}),
+            }
+          })
+          return withCompletedStyle(project)
         }
       }
       break
@@ -707,13 +784,14 @@ export async function handle(method: string, path: string, body: any): Promise<u
         edited: true,
       }
       await store.modifyProject(project_id, (current) => {
+        const pinned = pinnedTrimKeys(current.saved_parts)
         const newKey = trimKey(trim_start, trim_end)
         let snapshots = current.trim_snapshots
         if (current.lyrics) {
           const oldKey = trimKey(current.lyrics.trim_start, current.lyrics.trim_end)
-          if (oldKey !== newKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: current.lyrics })
+          if (oldKey !== newKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: current.lyrics }, pinned)
         }
-        snapshots = writeTrimSnapshot(snapshots, newKey, { lyrics })
+        snapshots = writeTrimSnapshot(snapshots, newKey, { lyrics }, pinned)
         return { lyrics, trim_snapshots: snapshots }
       })
       return lyrics

@@ -1,6 +1,14 @@
 // Projects, clips and finished videos, kept in this browser with IndexedDB.
 import type { Board, Clip, Lyrics, Project, Style, Template, Variation, Word } from '../api'
 
+export type SavedPart = {
+  id: string
+  name: string
+  start: number
+  end: number
+  created_at?: number
+}
+
 export type TrimSnapshot = {
   lyrics?: Lyrics
   variations?: Variation[]
@@ -12,6 +20,7 @@ export type StoredProject = Project & {
   energy_curve: number[]
   detected: Pick<Project, 'bpm' | 'beats' | 'downbeats'>
   trim_snapshots?: Record<string, TrimSnapshot>
+  saved_parts?: SavedPart[]
 }
 export type StoredClip = Clip & { added_at: string }
 /** Everything needed to make a video again. */

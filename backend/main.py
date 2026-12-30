@@ -1,5 +1,6 @@
 """BeatCut Studio API."""
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import analysis
 import clips
@@ -32,16 +33,45 @@ def _trim_key(start: float, end: float) -> str:
     return f"{start:.1f}-{end:.1f}"
 
 
+def _pinned_trim_keys(project: dict) -> set[str]:
+    """Timeframe keys bookmarked by `saved_parts` so LRU eviction keeps them."""
+    raw = project.get("saved_parts")
+    if not isinstance(raw, list):
+        return set()
+    pinned: set[str] = set()
+    for part in raw:
+        if (
+            isinstance(part, dict)
+            and isinstance(part.get("start"), (int, float))
+            and isinstance(part.get("end"), (int, float))
+            and math.isfinite(part["start"])
+            and math.isfinite(part["end"])
+        ):
+            pinned.add(_trim_key(float(part["start"]), float(part["end"])))
+    return pinned
+
+
 def _touch_snapshot(project: dict, key: str, updates: dict) -> None:
-    """Merge updates into a timeframe snapshot and mark it most recently used."""
+    """Merge updates into a timeframe snapshot and mark it most recently used.
+
+    Unpinned entries are LRU-capped at MAX_TRIM_SNAPSHOTS; bookmarked saved_parts
+    are always retained.
+    """
     raw = project.get("trim_snapshots")
     snapshots: dict = dict(raw) if isinstance(raw, dict) else {}
     entry = dict(snapshots.pop(key, None) or {})
     entry.update(updates)
     snapshots[key] = entry
-    while len(snapshots) > MAX_TRIM_SNAPSHOTS:
-        oldest = next(iter(snapshots))
-        del snapshots[oldest]
+    pinned = _pinned_trim_keys(project)
+    unpinned_count = sum(1 for k in snapshots if k not in pinned)
+    if unpinned_count > MAX_TRIM_SNAPSHOTS:
+        for candidate in list(snapshots.keys()):
+            if unpinned_count <= MAX_TRIM_SNAPSHOTS:
+                break
+            if candidate in pinned:
+                continue
+            del snapshots[candidate]
+            unpinned_count -= 1
     project["trim_snapshots"] = snapshots
 
 
@@ -621,6 +651,86 @@ def save_variations(project_id: str, body: Variations) -> dict:
     if store.mutate_project(project_id, apply) is None:
         raise HTTPException(404, "Project not found.")
     return {"variations": saved, "active": active}
+
+
+class SavedPart(BaseModel):
+    id: str
+    name: str
+    start: float
+    end: float
+    created_at: float | None = None
+
+    @field_validator("id")
+    @classmethod
+    def _clean_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not 1 <= len(cleaned) <= 32:
+            raise ValueError("Part id must be 1 to 32 characters.")
+        return cleaned
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not 1 <= len(cleaned) <= 60:
+            raise ValueError("Part name must be 1 to 60 characters.")
+        return cleaned
+
+
+class SavedParts(BaseModel):
+    parts: list[SavedPart] = Field(max_length=50)
+
+
+@api.put("/projects/{project_id}/parts")
+def set_saved_parts(project_id: str, body: SavedParts) -> dict:
+    """Save bookmarked song parts; their timeframe snapshots stay pinned."""
+    duration = float(require_project(project_id)["duration_sec"])
+    seen_ids: set[str] = set()
+    cleaned: list[dict] = []
+    for part in body.parts:
+        if part.id in seen_ids:
+            raise HTTPException(422, f"Duplicate part id: {part.id}")
+        seen_ids.add(part.id)
+        if not (math.isfinite(part.start) and math.isfinite(part.end)):
+            raise HTTPException(422, "Part bounds must be finite numbers.")
+        if part.created_at is not None and not math.isfinite(part.created_at):
+            raise HTTPException(422, "Part created_at must be a finite number.")
+        if part.start < 0 or part.end > duration + 0.05:
+            raise HTTPException(422, "Each saved part must sit inside the song.")
+        start = max(0.0, float(part.start))
+        end = min(duration, float(part.end))
+        if not start < end:
+            raise HTTPException(422, "Each saved part must have a positive length.")
+        item = part.model_dump(exclude_none=True)
+        item["start"] = start
+        item["end"] = end
+        cleaned.append(item)
+
+    def apply(project_doc: dict) -> None:
+        project_doc["saved_parts"] = cleaned
+        # Capture the active trim's live state if bookmarking it on a legacy project.
+        pinned = _pinned_trim_keys(project_doc)
+        cur_start, cur_end = project_doc.get("trim_start"), project_doc.get("trim_end")
+        if cur_start is not None and cur_end is not None:
+            cur_key = _trim_key(float(cur_start), float(cur_end))
+            if cur_key in pinned:
+                cur_lyrics = project_doc.get("lyrics")
+                if (
+                    isinstance(cur_lyrics, dict)
+                    and cur_lyrics.get("trim_start") is not None
+                    and cur_lyrics.get("trim_end") is not None
+                    and _trim_key(float(cur_lyrics["trim_start"]), float(cur_lyrics["trim_end"])) == cur_key
+                ):
+                    _snapshot_lyrics(project_doc, cur_lyrics)
+                cur_vars = project_doc.get("variations")
+                if isinstance(cur_vars, list) and cur_vars:
+                    cur_active = min(
+                        max(0, int(project_doc.get("active_variation") or 0)),
+                        len(cur_vars) - 1,
+                    )
+                    _snapshot_variations(project_doc, float(cur_start), float(cur_end), cur_vars, cur_active)
+
+    return _complete_project(store.mutate_project(project_id, apply))
 
 
 @api.put("/projects/{project_id}/clips")

@@ -1,6 +1,22 @@
 import { useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, Crosshair, Magnet, Minus, Pause, Play, Plus, Zap } from 'lucide-react'
-import { audioUrl, type Project } from '../api'
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Magnet,
+  Minus,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react'
+import { audioUrl, trimKey, type Project, type SavedPart } from '../api'
 import {
   formatPreciseTime,
   formatTime,
@@ -37,6 +53,10 @@ type Props = {
   trim: Trim
   onTrim: (trim: Trim) => void
   onTempo: (factor: number) => void
+  onSaveParts?: (parts: SavedPart[]) => void
+  onJumpPart?: (part: SavedPart) => void
+  onMakeMore?: (part: SavedPart) => void
+  busyPart?: boolean
   player?: Player
 }
 
@@ -130,12 +150,60 @@ function readTrimView(projectId: string): { zoom: number; snap: boolean } {
   }
 }
 
-export default function TrimEditor({ project, trim, onTrim, onTempo, player }: Props) {
+function newPartId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replaceAll('-', '').slice(0, 12)
+  }
+  return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.slice(0, 12)
+}
+
+function suggestPartName(project: Project, trim: Trim, existing: SavedPart[]): string {
+  const mid = (trim.start + trim.end) / 2
+  const hit =
+    project.sections.find((s) => mid >= s.start && mid <= s.end) ??
+    project.sections.find((s) => s.start < trim.end && s.end > trim.start)
+  const base = hit?.label?.trim() || `Part ${existing.length + 1}`
+  const taken = new Set(existing.map((p) => p.name.trim().toLowerCase()))
+  if (!taken.has(base.toLowerCase())) return base.slice(0, 60)
+  let n = 2
+  while (taken.has(`${base} ${n}`.toLowerCase())) n++
+  return `${base} ${n}`.slice(0, 60)
+}
+
+function partBadges(project: Project, part: SavedPart, activeKey: string): { hasLyrics: boolean; varCount: number } {
+  const key = trimKey(part.start, part.end)
+  const snap = project.trim_snapshots?.[key]
+  const liveLyrics =
+    key === activeKey && project.lyrics && project.lyrics.words.length > 0 &&
+    trimKey(project.lyrics.trim_start, project.lyrics.trim_end) === key
+  const hasLyrics = Boolean((snap?.lyrics?.words?.length ?? 0) > 0 || liveLyrics)
+  const varCount = snap?.variations?.length ?? 0
+  return { hasLyrics, varCount }
+}
+
+export default function TrimEditor({
+  project,
+  trim,
+  onTrim,
+  onTempo,
+  onSaveParts,
+  onJumpPart,
+  onMakeMore,
+  busyPart = false,
+  player,
+}: Props) {
   const own = useLoopPlayer(player ? '' : audioUrl(project.id), player ? null : trim)
   const { buffer, error, playing, toggle, position } = player ?? own
   const [zoom, setZoom] = useState(() => readTrimView(project.id).zoom)
   const [snap, setSnap] = useState(() => readTrimView(project.id).snap)
   const [focusToken, setFocusToken] = useState(0)
+  const [savingDraft, setSavingDraft] = useState<string | null>(null)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+
+  const savedParts = project.saved_parts ?? []
+  const currentKey = trimKey(trim.start, trim.end)
+  const activePart = savedParts.find((p) => trimKey(p.start, p.end) === currentKey) ?? null
 
   useEffect(() => {
     try {
@@ -144,6 +212,41 @@ export default function TrimEditor({ project, trim, onTrim, onTempo, player }: P
       // Ignore storage quota errors for ephemeral UI prefs.
     }
   }, [project.id, zoom, snap])
+
+  const commitSavePart = () => {
+    if (!onSaveParts || savingDraft === null) return
+    const name = savingDraft.trim().slice(0, 60)
+    if (!name) return
+    const start = Math.max(0, Math.round(trim.start * 100) / 100)
+    const end = Math.min(project.duration_sec, Math.round(trim.end * 100) / 100)
+    if (end <= start) return
+    const existing = savedParts.find((p) => trimKey(p.start, p.end) === currentKey)
+    if (existing) {
+      onSaveParts(savedParts.map((p) => (p.id === existing.id ? { ...p, name, start, end } : p)))
+    } else if (savedParts.length < 50) {
+      onSaveParts([
+        ...savedParts,
+        { id: newPartId(), name, start, end, created_at: Date.now() },
+      ])
+    }
+    setSavingDraft(null)
+  }
+
+  const commitRenamePart = (id: string) => {
+    if (!onSaveParts) return
+    const name = renameDraft.trim().slice(0, 60)
+    setRenamingId(null)
+    if (!name) return
+    const target = savedParts.find((p) => p.id === id)
+    if (!target || target.name === name) return
+    onSaveParts(savedParts.map((p) => (p.id === id ? { ...p, name } : p)))
+  }
+
+  const deletePart = (id: string) => {
+    if (!onSaveParts) return
+    if (renamingId === id) setRenamingId(null)
+    onSaveParts(savedParts.filter((p) => p.id !== id))
+  }
 
   const length = trim.end - trim.start
   const beat = 60 / project.bpm
@@ -276,6 +379,9 @@ export default function TrimEditor({ project, trim, onTrim, onTempo, player }: P
             downbeats={project.downbeats}
             snap={snap}
             focusToken={focusToken}
+            savedParts={savedParts}
+            activePartId={activePart?.id ?? null}
+            onPickPart={(part) => onJumpPart?.(part)}
             onChange={(next, edge) =>
               onTrim(
                 edge
@@ -316,6 +422,232 @@ export default function TrimEditor({ project, trim, onTrim, onTempo, player }: P
           <span className="hidden text-[9.5px] text-white/30 sm:inline">⌘/Ctrl + scroll to zoom</span>
         </div>
       </div>
+
+      {/* Save current part & Saved Song Parts strip */}
+      {(onSaveParts || savedParts.length > 0) && (
+        <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#0e0e10] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[9px] font-semibold tracking-[0.2em] text-white/45 uppercase">
+              Saved parts{savedParts.length > 0 ? ` · ${savedParts.length}` : ''}
+            </span>
+            {activePart ? (
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#00c884]/35 bg-[#00c884]/[0.10] px-2 py-0.5 text-[9.5px] font-semibold text-[#00c884]">
+                  <BookmarkCheck size={10} aria-hidden />
+                  Saved
+                </span>
+                {onMakeMore && (
+                  <button
+                    type="button"
+                    disabled={busyPart}
+                    onClick={() => onMakeMore(activePart)}
+                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[9.5px] font-semibold tracking-[0.06em] text-black uppercase transition hover:bg-zinc-200 disabled:opacity-40"
+                  >
+                    <Sparkles size={10} aria-hidden />
+                    Make more
+                  </button>
+                )}
+              </div>
+            ) : onSaveParts && savingDraft === null ? (
+              <button
+                type="button"
+                disabled={savedParts.length >= 50}
+                onClick={() => setSavingDraft(suggestPartName(project, trim, savedParts))}
+                className="inline-flex items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.05] px-2.5 py-0.5 text-[9.5px] font-semibold tracking-[0.08em] text-white/85 uppercase transition hover:border-white/30 hover:bg-white/[0.10] hover:text-white disabled:opacity-40"
+              >
+                <BookmarkPlus size={10} aria-hidden />
+                Save part
+              </button>
+            ) : null}
+          </div>
+
+          {savingDraft !== null && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                commitSavePart()
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                autoFocus
+                type="text"
+                maxLength={60}
+                aria-label="Part name"
+                value={savingDraft}
+                onChange={(e) => setSavingDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setSavingDraft(null)
+                  }
+                }}
+                placeholder={`${formatTime(trim.start)}–${formatTime(trim.end)}`}
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.16] bg-[#09090b] px-2.5 py-1.5 text-[11.5px] text-white outline-none focus:border-[#00c884]/70"
+              />
+              <button
+                type="submit"
+                disabled={!savingDraft.trim()}
+                className="inline-flex h-[30px] items-center gap-1 rounded-lg bg-[#00c884] px-2.5 text-[10px] font-semibold tracking-[0.08em] text-[#05140e] uppercase transition hover:brightness-110 disabled:opacity-40"
+              >
+                <Check size={11} aria-hidden /> Save
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel saving part"
+                onClick={() => setSavingDraft(null)}
+                className="flex size-[30px] items-center justify-center rounded-lg border border-white/[0.10] text-white/55 transition hover:text-white"
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </form>
+          )}
+
+          {savedParts.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              {savedParts.map((part) => {
+                const isActive = part.id === activePart?.id
+                const { hasLyrics, varCount } = partBadges(project, part, currentKey)
+                const dur = Math.max(0, part.end - part.start)
+                if (renamingId === part.id) {
+                  return (
+                    <form
+                      key={part.id}
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        commitRenamePart(part.id)
+                      }}
+                      className="flex items-center gap-1.5 rounded-lg border border-[#00c884]/50 bg-[#09090b] p-1.5"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        maxLength={60}
+                        aria-label={`Rename ${part.name}`}
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            setRenamingId(null)
+                          }
+                        }}
+                        className="min-w-0 flex-1 bg-transparent px-1.5 text-[11.5px] text-white outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!renameDraft.trim()}
+                        className="rounded-md bg-white px-2 py-1 text-[9.5px] font-semibold tracking-[0.06em] text-black uppercase disabled:opacity-40"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Cancel rename"
+                        onClick={() => setRenamingId(null)}
+                        className="p-1 text-white/50 hover:text-white"
+                      >
+                        <X size={11} aria-hidden />
+                      </button>
+                    </form>
+                  )
+                }
+                return (
+                  <div
+                    key={part.id}
+                    className={`group flex items-center gap-2 rounded-lg border px-2.5 py-2 transition ${
+                      isActive
+                        ? 'border-[#00c884]/50 bg-[#00c884]/[0.08]'
+                        : 'border-white/[0.08] bg-[#131316] hover:border-white/[0.20]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onJumpPart?.(part)}
+                      onDoubleClick={() => {
+                        if (!onSaveParts) return
+                        setRenamingId(part.id)
+                        setRenameDraft(part.name)
+                      }}
+                      title={`Jump to ${part.name} (double-click to rename)`}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`truncate text-[11.5px] font-semibold ${
+                            isActive ? 'text-white' : 'text-white/85 group-hover:text-white'
+                          }`}
+                        >
+                          {part.name}
+                        </span>
+                        {hasLyrics && (
+                          <span
+                            title="Has saved lyrics"
+                            className="shrink-0 rounded bg-white/[0.08] px-1 py-[1px] text-[8px] font-semibold tracking-[0.06em] text-white/65 uppercase"
+                          >
+                            Lyrics
+                          </span>
+                        )}
+                        {varCount > 0 && (
+                          <span
+                            title={`${varCount} saved variation${varCount === 1 ? '' : 's'}`}
+                            className="shrink-0 rounded bg-[#00c884]/15 px-1 py-[1px] text-[8px] font-semibold text-[#00c884] tabular-nums"
+                          >
+                            {varCount}v
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-white/45 tabular-nums">
+                        {formatTime(part.start)}–{formatTime(part.end)} · {dur < 10 ? dur.toFixed(1) : Math.round(dur)}s
+                      </div>
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onMakeMore && (
+                        <button
+                          type="button"
+                          disabled={busyPart}
+                          onClick={() => onMakeMore(part)}
+                          title={`Add fresh variations for "${part.name}"`}
+                          className="inline-flex h-[24px] items-center gap-1 rounded-md border border-[#00c884]/35 bg-[#00c884]/[0.12] px-2 text-[9px] font-semibold tracking-[0.06em] whitespace-nowrap text-[#00c884] uppercase transition hover:bg-[#00c884]/22 disabled:opacity-40"
+                        >
+                          <Sparkles size={9.5} aria-hidden />
+                          Make more
+                        </button>
+                      )}
+                      {onSaveParts && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label={`Rename ${part.name}`}
+                            title="Rename part"
+                            onClick={() => {
+                              setRenamingId(part.id)
+                              setRenameDraft(part.name)
+                            }}
+                            className="flex size-[24px] items-center justify-center rounded-md text-white/45 transition hover:bg-white/[0.08] hover:text-white"
+                          >
+                            <Pencil size={10.5} aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${part.name}`}
+                            title="Delete part"
+                            onClick={() => deletePart(part.id)}
+                            className="flex size-[24px] items-center justify-center rounded-md text-white/45 transition hover:bg-red-500/15 hover:text-red-300"
+                          >
+                            <X size={11} aria-hidden />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Precise Start / End edge controls */}
       <div className="grid grid-cols-2 gap-2">

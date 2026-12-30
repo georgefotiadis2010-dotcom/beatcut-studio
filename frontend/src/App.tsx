@@ -45,6 +45,7 @@ import {
   renameProject,
   revealRender,
   saveExcludedClips,
+  saveParts,
   saveStyle,
   saveTempo,
   saveTrim,
@@ -52,11 +53,13 @@ import {
   startRender,
   swapShot,
   thumbUrl,
+  trimKey as formatTrimKey,
   uploadCover,
   uploadSong,
   type Clip,
   type Project,
   type ProjectSummary,
+  type SavedPart,
   type Style,
   type Variation,
 } from './api'
@@ -95,10 +98,7 @@ const LAST_PROJECT = 'beatcut.project'
 const LAST_SHEET = 'beatcut.sheet'
 const LAST_EXPORTS = 'beatcut.exports'
 const timelineZoomKey = (id: string) => `beatcut.timelineZoom.${id}`
-const trimKey = (trim: Trim) => {
-  const fmt = (n: number) => (Math.round(n * 10) / 10 || 0).toFixed(1)
-  return `${fmt(trim.start)}-${fmt(trim.end)}`
-}
+const trimKey = (trim: Trim) => formatTrimKey(trim.start, trim.end)
 const SHEETS = [
   { id: 'Look', label: 'Look', icon: Palette },
   { id: 'Song', label: 'Song', icon: Music },
@@ -284,6 +284,7 @@ export default function App() {
   const [projectEditOpen, setProjectEditOpen] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [switchingProjectId, setSwitchingProjectId] = useState<string | null>(null)
+  const [busyPart, setBusyPart] = useState(false)
   const [trimSettledTick, setTrimSettledTick] = useState(0)
   const [helpOpen, setHelpOpen] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -304,9 +305,11 @@ export default function App() {
   const styleSavePromiseRef = useRef<Promise<void> | null>(null)
   const pendingExcludedRef = useRef<Map<string, string[]>>(new Map())
   const excludedSavePromiseRef = useRef<Promise<void> | null>(null)
+  const pendingPartsRef = useRef<Map<string, SavedPart[]>>(new Map())
+  const partsSavePromiseRef = useRef<Promise<void> | null>(null)
   const pendingTrimsRef = useRef<Map<string, Trim>>(new Map())
   const trimTimersRef = useRef<Map<string, number>>(new Map())
-  const trimInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const trimInFlightRef = useRef<Map<string, Promise<Project | null>>>(new Map())
   const trimPreFlushRef = useRef<Map<string, Promise<void>>>(new Map())
   const trimTokenRef = useRef(0)
   const committedTrimKeyRef = useRef<{ id: string; key: string } | null>(null)
@@ -542,6 +545,7 @@ export default function App() {
   function clearPendingSavesFor(id: string) {
     pendingStylesRef.current.delete(id)
     pendingExcludedRef.current.delete(id)
+    pendingPartsRef.current.delete(id)
     pendingTrimsRef.current.delete(id)
     pendingVariationsRef.current.delete(id)
     const trimTimer = trimTimersRef.current.get(id)
@@ -604,6 +608,48 @@ export default function App() {
       excludedSavePromiseRef.current = null
     })
     excludedSavePromiseRef.current = run
+    return run
+  }
+
+  function flushPartsSaves(rollback?: { id: string; parts: SavedPart[] | undefined }): Promise<void> {
+    if (partsSavePromiseRef.current) {
+      if (!pendingPartsRef.current.size) return partsSavePromiseRef.current
+      return partsSavePromiseRef.current.then(() => flushPartsSaves(rollback))
+    }
+    if (!pendingPartsRef.current.size) return Promise.resolve()
+    const run = (async () => {
+      while (pendingPartsRef.current.size) {
+        const entry = pendingPartsRef.current.entries().next().value as [string, SavedPart[]] | undefined
+        if (!entry) break
+        const [id, parts] = entry
+        pendingPartsRef.current.delete(id)
+        try {
+          const saved = await saveParts(id, parts)
+          if (loadedProjectIdRef.current === id && !pendingPartsRef.current.has(id)) {
+            setProject((now) =>
+              now?.id === id
+                ? {
+                    ...now,
+                    saved_parts: saved.saved_parts,
+                    ...(pendingTrimsRef.current.has(id)
+                      ? null
+                      : { trim_snapshots: saved.trim_snapshots ?? now.trim_snapshots }),
+                  }
+                : now,
+            )
+            setError(null)
+          }
+        } catch (e) {
+          if (rollback?.id === id && loadedProjectIdRef.current === id && !pendingPartsRef.current.has(id)) {
+            setProject((now) => (now?.id === id ? { ...now, saved_parts: rollback.parts } : now))
+          }
+          fail(e)
+        }
+      }
+    })().finally(() => {
+      partsSavePromiseRef.current = null
+    })
+    partsSavePromiseRef.current = run
     return run
   }
 
@@ -679,7 +725,7 @@ export default function App() {
     setTrimSettledTick((t) => t + 1)
   }
 
-  function flushTrimSave(targetId?: string, syncForUnload = false): Promise<void> {
+  function flushTrimSave(targetId?: string, syncForUnload = false): Promise<Project | null> {
     const ids = targetId
       ? [targetId]
       : Array.from(new Set([
@@ -688,7 +734,7 @@ export default function App() {
           ...trimInFlightRef.current.keys(),
           ...trimPreFlushRef.current.keys(),
         ]))
-    const jobs: Promise<void>[] = []
+    const jobs: Promise<Project | null>[] = []
     for (const id of ids) {
       const timer = trimTimersRef.current.get(id)
       if (timer !== undefined) {
@@ -700,7 +746,7 @@ export default function App() {
       const preFlush = trimPreFlushRef.current.get(id)
       if (!nextTrim) {
         if (existing) jobs.push(existing)
-        if (preFlush) jobs.push(preFlush)
+        if (preFlush) jobs.push(preFlush.then(() => null))
         continue
       }
       pendingTrimsRef.current.delete(id)
@@ -713,8 +759,12 @@ export default function App() {
             (saved) => {
               applySavedTrimResponse(id, nextTrim, saved, token)
               if (loadedProjectIdRef.current === id) setError(null)
+              return saved
             },
-            fail,
+            (e) => {
+              fail(e)
+              return null
+            },
           )
           .finally(() => {
             if (trimInFlightRef.current.get(id) === task) trimInFlightRef.current.delete(id)
@@ -723,7 +773,7 @@ export default function App() {
         jobs.push(task)
       } else {
         const waitFor = Promise.all([
-          existing?.catch(() => {}) ?? Promise.resolve(),
+          existing?.catch(() => null) ?? Promise.resolve(null),
           preFlush?.catch(() => {}) ?? Promise.resolve(),
         ])
         const task = waitFor
@@ -732,8 +782,12 @@ export default function App() {
             (saved) => {
               applySavedTrimResponse(id, nextTrim, saved, token)
               if (loadedProjectIdRef.current === id) setError(null)
+              return saved
             },
-            fail,
+            (e) => {
+              fail(e)
+              return null
+            },
           )
           .finally(() => {
             if (trimInFlightRef.current.get(id) === task) trimInFlightRef.current.delete(id)
@@ -743,29 +797,31 @@ export default function App() {
         jobs.push(task)
       }
     }
-    return jobs.length ? Promise.all(jobs).then(() => {}) : Promise.resolve()
+    return jobs.length ? Promise.all(jobs).then((results) => results[results.length - 1] ?? null) : Promise.resolve(null)
   }
 
   function flushAllPendingSaves(syncForUnload = false): Promise<void> {
     if (syncForUnload) {
-      // Flush variations BEFORE trim so the backend/IDB snapshots the latest edits under the outgoing trim.
+      // Flush variations & parts BEFORE trim so the backend/IDB snapshots the latest edits and pinned parts.
       void flushVariationSave()
       void flushStyleSaves()
       void flushExcludedSaves()
+      void flushPartsSaves()
       void flushTrimSave(undefined, true)
       return Promise.resolve()
     }
     return (async () => {
-      await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves()])
+      await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves(), flushPartsSaves()])
       await flushTrimSave()
       // Drain anything queued while awaiting the previous batch.
       if (
         pendingVariationsRef.current.size ||
         pendingStylesRef.current.size ||
         pendingExcludedRef.current.size ||
+        pendingPartsRef.current.size ||
         pendingTrimsRef.current.size
       ) {
-        await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves()])
+        await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves(), flushPartsSaves()])
         await flushTrimSave()
       }
     })()
@@ -797,7 +853,7 @@ export default function App() {
     }
   }, [])
 
-  function changeTrim(id: string, next: Trim) {
+  function changeTrim(id: string, next: Trim, opts?: { immediate?: boolean }): Promise<Project | null> {
     const nextKey = trimKey(next)
     const committed = committedTrimKeyRef.current
     if (
@@ -836,12 +892,128 @@ export default function App() {
     setTrim(next)
     pendingTrimsRef.current.set(id, next)
     const oldTimer = trimTimersRef.current.get(id)
-    if (oldTimer !== undefined) window.clearTimeout(oldTimer)
+    if (oldTimer !== undefined) {
+      window.clearTimeout(oldTimer)
+      trimTimersRef.current.delete(id)
+    }
+    if (opts?.immediate) {
+      return flushTrimSave(id)
+    }
     const timer = window.setTimeout(() => {
       trimTimersRef.current.delete(id)
       void flushTrimSave(id)
     }, 180)
     trimTimersRef.current.set(id, timer)
+    return Promise.resolve(null)
+  }
+
+  function changeParts(id: string, nextParts: SavedPart[]) {
+    const previous = latestRef.current.project?.id === id ? latestRef.current.project.saved_parts : undefined
+    setProject((now) => (now?.id === id ? { ...now, saved_parts: nextParts } : now))
+    pendingPartsRef.current.set(id, nextParts)
+    void flushPartsSaves({ id, parts: previous })
+  }
+
+  function jumpToPart(part: SavedPart) {
+    if (!project) return
+    const nextTrim = { start: part.start, end: part.end }
+    if (trim && trimKey(trim) === trimKey(nextTrim)) {
+      setClock(part.start)
+      return
+    }
+    setClock(part.start)
+    void changeTrim(project.id, nextTrim, { immediate: true })
+  }
+
+  async function makeMoreFromPart(part: SavedPart) {
+    if (!project || !style) return
+    const targetId = project.id
+    const token = loadTokenRef.current
+    const partTrim = { start: part.start, end: part.end }
+    const partKey = trimKey(partTrim)
+    setBusyPart(true)
+    try {
+      await flushPartsSaves()
+      let activeProject = latestRef.current.project?.id === targetId ? latestRef.current.project : project
+      const needsSwitch =
+        committedTrimKeyRef.current?.id !== targetId ||
+        committedTrimKeyRef.current.key !== partKey ||
+        pendingTrimsRef.current.has(targetId) ||
+        trimInFlightRef.current.has(targetId)
+      if (needsSwitch) {
+        const saved = await changeTrim(targetId, partTrim, { immediate: true })
+        if (loadedProjectIdRef.current !== targetId || loadTokenRef.current !== token) return
+        if (saved) activeProject = saved
+      }
+      if (!activeProject || loadedProjectIdRef.current !== targetId || loadTokenRef.current !== token) return
+
+      if (!footage.length) {
+        setSheet(null)
+        setExportsOpen(false)
+        showToast(`Add footage to make more variations for "${part.name}"`)
+        return
+      }
+
+      const activeStyle = latestRef.current.style ?? style
+      const partLengths = lengthsOf(activeProject, partTrim, activeStyle)
+      if (!partLengths.length) {
+        showToast('Part is too short for beat-synced cuts')
+        return
+      }
+
+      const partTotal = part.end - part.start
+      const snap = activeProject.trim_snapshots?.[partKey]
+      const liveVars =
+        !needsSwitch && latestRef.current.project?.id === targetId && latestRef.current.variations.length
+          ? latestRef.current.variations
+          : null
+      const rawBaseVars = liveVars ?? (snap?.variations?.length ? snap.variations : [])
+      const baseVars = rawBaseVars.length
+        ? fitVariations(rawBaseVars, { ...activeStyle, variant_count: rawBaseVars.length }, footage, partLengths, partTotal)
+        : []
+      const baseActive = liveVars
+        ? Math.max(0, Math.min(latestRef.current.active, Math.max(0, baseVars.length - 1)))
+        : snap?.variations?.length
+          ? Math.max(0, Math.min(snap.active_variation ?? activeProject.active_variation ?? 0, Math.max(0, baseVars.length - 1)))
+          : 0
+
+      const room = Math.max(0, 50 - baseVars.length)
+      if (room <= 0) {
+        setSheet(null)
+        setExportsOpen(false)
+        showToast(`"${part.name}" already has 50 variations`)
+        return
+      }
+
+      const count = Math.min(3, room)
+      const starred = baseVars.find((v) => v.starred)
+      const rawFresh = starred
+        ? iterateFromWinner(starred, footage, partLengths, count)
+        : Array.from({ length: count }, (_, idx) =>
+            makeVariation(activeStyle, footage, partLengths, baseVars.length + 1 + idx),
+          )
+      const fresh = activeStyle.seamless_loop
+        ? rawFresh.map((v) =>
+            v.shots.length >= 2 ? { ...v, shots: applySeamlessLoopTail(v.shots, partLengths, clipDurations) } : v,
+          )
+        : rawFresh
+
+      if (!fresh.length) return
+      const combined = [...baseVars, ...fresh]
+      const nextActive = baseVars.length > 0 ? baseVars.length : baseActive
+      setVariations(combined)
+      setActive(nextActive)
+      setShot(0)
+      setClock(part.start)
+      setSheet(null)
+      setExportsOpen(false)
+      pendingVariationsRef.current.set(targetId, { variations: combined, active: nextActive })
+      void flushVariationSave(targetId)
+      triggerBezelGlow()
+      showToast(`Added ${fresh.length} fresh ${fresh.length === 1 ? 'variation' : 'variations'} for "${part.name}"`)
+    } finally {
+      if (loadedProjectIdRef.current === targetId) setBusyPart(false)
+    }
   }
 
   async function changeStyle(id: string, next: Style, opts?: { skipLoopToast?: boolean }) {
@@ -1463,6 +1635,10 @@ export default function App() {
     }
   }
 
+  const activeSavedPart = project && trim
+    ? project.saved_parts?.find((p) => formatTrimKey(p.start, p.end) === trimKey(trim)) ?? null
+    : null
+
   const section = project && trim
     ? project.sections.find((s) => trim.start >= s.start - 0.05 && trim.start < s.end) ?? project.sections[0]
     : null
@@ -1630,10 +1806,10 @@ export default function App() {
           onClick={() => setSheet('Song')}
           className="flex w-full items-center gap-3 rounded-xl border border-white/[0.08] bg-[#1b1b1b] px-3 py-2.5 text-left transition hover:border-white/[0.18]"
         >
-          <span className="h-5 w-[3px] shrink-0 rounded-full bg-white" aria-hidden />
+          <span className={`h-5 w-[3px] shrink-0 rounded-full ${activeSavedPart ? 'bg-[#00c884]' : 'bg-white'}`} aria-hidden />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[12px] font-semibold text-white">
-              {section?.label ?? 'section 1'}
+              {activeSavedPart?.name ?? section?.label ?? 'section 1'}
             </span>
             <span className="block text-[10.5px] text-white/45 tabular-nums">
               {trim ? `${formatTime(trim.start)}–${formatTime(trim.end)}` : '—'}
@@ -1689,6 +1865,10 @@ export default function App() {
           trim={trim}
           player={player}
           onTrim={(next) => changeTrim(project.id, next)}
+          onSaveParts={(parts) => changeParts(project.id, parts)}
+          onJumpPart={jumpToPart}
+          onMakeMore={(part) => void makeMoreFromPart(part)}
+          busyPart={busyPart}
           onTempo={async (factor) => {
             const targetId = project.id
             const token = loadTokenRef.current

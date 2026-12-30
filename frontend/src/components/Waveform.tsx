@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { formatPreciseTime, type Edge, type Trim } from '../trim'
+import type { SavedPart } from '../api'
+import { formatPreciseTime, formatTime, type Edge, type Trim } from '../trim'
 
 type Props = {
   buffer: AudioBuffer
@@ -15,6 +16,10 @@ type Props = {
   onChange: (trim: Trim, edge?: Edge) => void
   /** Optional click-to-focus scroll request counter from parent ("Focus selection"). */
   focusToken?: number
+  /** Bookmarked song parts shown along the waveform ruler. */
+  savedParts?: SavedPart[]
+  activePartId?: string | null
+  onPickPart?: (part: SavedPart) => void
 }
 
 type DragState =
@@ -51,6 +56,9 @@ export default function Waveform({
   snap = true,
   onChange,
   focusToken = 0,
+  savedParts = [],
+  activePartId = null,
+  onPickPart,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
@@ -296,6 +304,35 @@ export default function Waveform({
             onChange({ start: clamp(t - len / 2, 0, Math.max(0, duration - len)), end: Math.min(duration, t + len / 2) })
           }}
         >
+          {/* Saved part bookmark brackets along the top ruler edge */}
+          {savedParts.map((part) => {
+            const pStart = clamp((part.start / duration) * 100, 0, 100)
+            const pEnd = clamp((part.end / duration) * 100, 0, 100)
+            const pWidth = Math.max(0.8, pEnd - pStart)
+            const isActive = part.id === activePartId
+            return (
+              <button
+                key={part.id}
+                type="button"
+                title={`${part.name} (${formatTime(part.start)}–${formatTime(part.end)}) — click to jump`}
+                aria-label={`Jump to saved part ${part.name}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onPickPart?.(part)
+                }}
+                style={{ left: `${pStart}%`, width: `${pWidth}%`, top: '1px', height: `${RULER_H - 2}px` }}
+                className={`absolute z-[15] flex items-center overflow-hidden rounded-[3px] border px-1 text-[8px] font-semibold tracking-[0.04em] whitespace-nowrap transition ${
+                  isActive
+                    ? 'border-[#00c884]/75 bg-[#00c884]/22 text-[#00c884]'
+                    : 'border-white/[0.22] bg-white/[0.09] text-white/75 hover:border-white/[0.45] hover:bg-white/[0.16] hover:text-white'
+                }`}
+              >
+                <span className="truncate leading-none">{part.name}</span>
+              </button>
+            )
+          })}
+
           {/* Selected region fill & drag body */}
           <div
             role="presentation"
