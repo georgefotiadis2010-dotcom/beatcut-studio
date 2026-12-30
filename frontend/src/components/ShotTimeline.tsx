@@ -120,6 +120,7 @@ const SWATCH_BG: Record<string, string> = {
   godrays: 'radial-gradient(circle at 25% 20%, rgba(255,244,210,0.95), rgba(40,36,30,0.9) 70%)',
   monitor: 'linear-gradient(135deg, #3c7be0 0%, #14223d 100%)',
   bw: 'linear-gradient(135deg, #e5e5e5 0%, #1a1a1a 100%)',
+  flash: 'linear-gradient(90deg, #141417 0%, #1b1b20 38%, #f7f7fb 50%, #1b1b20 62%, #141417 100%)',
   film: 'linear-gradient(135deg, #4b5d4e 0%, #b58c63 100%)',
   phosphor: 'linear-gradient(135deg, #33e08f 0%, #0b1c14 100%)',
 }

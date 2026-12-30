@@ -4,6 +4,7 @@ import type {
   ActiveVideoFilter,
   CaptionStyle,
   DotsColorMode,
+  FlashMode,
   MonitorScheme,
   PhosphorDensity,
   PhosphorMode,
@@ -18,10 +19,13 @@ import { resolveLook } from '../web/captions'
 import {
   DEFAULT_DOTS_COLOR,
   DEFAULT_DOTS_SIZE,
+  DEFAULT_FLASH_GLOW,
+  DEFAULT_FLASH_MODE,
   DEFAULT_GODRAYS_INTENSITY,
   DEFAULT_MONITOR_SCHEME,
   DOTS_COLOR_MODES,
   FILTER_PRESETS,
+  FLASH_MODES,
   MONITOR_SCHEMES,
   PHOSPHOR_DENSITIES,
   PHOSPHOR_MODES,
@@ -48,6 +52,7 @@ const INTENSITY_FILTERS = new Set<ActiveVideoFilter>([
   'vhs',
   'godrays',
   'bw',
+  'flash',
   'film',
   'phosphor',
 ])
@@ -448,6 +453,30 @@ function FilterThumbArt({ id }: { id: ActiveVideoFilter }) {
           <div className="absolute inset-0" style={grain} />
         </div>
       )
+    case 'flash':
+      return (
+        <div aria-hidden className="absolute inset-0 bg-[#141417]">
+          <div
+            className="absolute inset-0 opacity-65"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(96deg, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.06) 1px, transparent 1px, transparent 3px)',
+            }}
+          />
+          <div
+            className="absolute inset-y-0 left-[44%] w-[10%]"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(247,247,252,0) 0%, rgba(250,250,255,0.95) 50%, rgba(247,247,252,0) 100%)',
+              boxShadow: '0 0 10px rgba(244,246,255,0.85), 0 0 18px rgba(220,224,240,0.45)',
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={glow('rgba(20,20,24,0)', 'rgba(235,238,248,0.22)', 'rgba(255,255,255,0.82)', 'rgba(16,16,19,0.2)')}
+          />
+        </div>
+      )
     case 'film':
       return (
         <div aria-hidden className="absolute inset-0" style={glow('#042938', 'rgba(12,138,144,0.56)', 'rgba(210,224,218,0.42)', '#021b30')}>
@@ -552,9 +581,11 @@ export default function LookPanel({
   const activePhosphor: PhosphorScheme = variation.phosphor_scheme ?? style.phosphor_scheme ?? 'green'
   const activePhosphorMode: PhosphorMode = variation.phosphor_mode ?? style.phosphor_mode ?? 'dot'
   const activePhosphorDensity: PhosphorDensity = variation.phosphor_density ?? style.phosphor_density ?? 'med'
+  const activeFlashMode: FlashMode = variation.flash_mode ?? style.flash_mode ?? DEFAULT_FLASH_MODE
+  const flashGlow = variation.flash_glow ?? style.flash_glow ?? DEFAULT_FLASH_GLOW
   const defaultIntensity = activeFilter === 'godrays' ? DEFAULT_GODRAYS_INTENSITY : 1
   const filterIntensity = variation.filter_intensity ?? style.filter_intensity ?? defaultIntensity
-  const intensityMin = activeFilter === 'film' ? 0 : activeFilter === 'godrays' ? 0.1 : 0.15
+  const intensityMin = activeFilter === 'film' || activeFilter === 'flash' ? 0 : activeFilter === 'godrays' ? 0.1 : 0.15
   const invert = variation.invert ?? style.invert ?? false
   const activeLook = resolveLook(variation.look)
   const activeLookLabel = captions[activeLook]?.label ?? activeLook
@@ -865,6 +896,40 @@ export default function LookPanel({
                   })}
                 </div>
               </div>
+            )}
+
+            {activeFilter === 'flash' && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9px] font-semibold tracking-[0.14em] text-white/45 uppercase">Mode</span>
+                  <Segmented
+                    label="Flash B&W mode"
+                    value={activeFlashMode}
+                    options={FLASH_MODES.map((m) => [m.id, m.label] as const)}
+                    bgClass="bg-[#0a0a0b]"
+                    className="w-[146px]"
+                    compact
+                    onChange={(m) => {
+                      onPatch({ flash_mode: m })
+                      set({ flash_mode: m })
+                    }}
+                  />
+                </div>
+                <SliderRow
+                  id="flash-glow"
+                  label="Glow"
+                  value={flashGlow}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  defaultValue={DEFAULT_FLASH_GLOW}
+                  inline
+                  onChange={(v) => {
+                    onPatch({ flash_glow: v })
+                    set({ flash_glow: v })
+                  }}
+                />
+              </>
             )}
 
             {activeFilter === 'phosphor' && (

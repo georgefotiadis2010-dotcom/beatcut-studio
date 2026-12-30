@@ -92,6 +92,13 @@ import { resolveLook } from './web/captions'
 import { DEFAULT_DOTS_COLOR, DEFAULT_DOTS_SIZE, DEFAULT_MONITOR_SCHEME, resolveVideoFilter } from './web/filters'
 
 const LAST_PROJECT = 'beatcut.project'
+const LAST_SHEET = 'beatcut.sheet'
+const LAST_EXPORTS = 'beatcut.exports'
+const timelineZoomKey = (id: string) => `beatcut.timelineZoom.${id}`
+const trimKey = (trim: Trim) => {
+  const fmt = (n: number) => (Math.round(n * 10) / 10 || 0).toFixed(1)
+  return `${fmt(trim.start)}-${fmt(trim.end)}`
+}
 const SHEETS = [
   { id: 'Look', label: 'Look', icon: Palette },
   { id: 'Song', label: 'Song', icon: Music },
@@ -100,6 +107,38 @@ const SHEETS = [
   { id: 'More', label: 'More', icon: SlidersHorizontal },
 ] as const
 type Sheet = (typeof SHEETS)[number]['id'] | 'Clip'
+
+const PERSISTED_SHEETS = new Set<string>(SHEETS.map((s) => s.id))
+
+function readSavedSheet(): Sheet | null {
+  try {
+    const raw = localStorage.getItem(LAST_SHEET)
+    return raw && PERSISTED_SHEETS.has(raw) ? (raw as Sheet) : null
+  } catch {
+    return null
+  }
+}
+
+function readSavedExports(): boolean {
+  try {
+    return localStorage.getItem(LAST_EXPORTS) === '1'
+  } catch {
+    return false
+  }
+}
+
+function readTimelineZoom(id: string): number {
+  try {
+    const raw = Number(localStorage.getItem(timelineZoomKey(id)))
+    return Number.isFinite(raw) ? Math.max(1, Math.min(3, raw)) : 1
+  } catch {
+    return 1
+  }
+}
+
+function variationsSig(list: Variation[], activeIndex: number): string {
+  return JSON.stringify([activeIndex, list])
+}
 
 const isDesktop = () => window.matchMedia?.('(min-width: 768px)').matches ?? true
 
@@ -165,6 +204,8 @@ function makeVariation(style: Style, footage: Clip[], lengths: number[], number:
     phosphor_scheme: style.phosphor_scheme ?? 'green',
     phosphor_mode: style.phosphor_mode ?? 'dot',
     phosphor_density: style.phosphor_density ?? 'med',
+    flash_mode: style.flash_mode ?? 'noir',
+    flash_glow: style.flash_glow ?? 0.72,
     filter_intensity: style.filter_intensity,
     show: preset && number <= 3 ? preset.show : style.show,
     shots: shotsFor(footage, lengths),
@@ -196,7 +237,10 @@ function fitVariations(saved: Variation[], style: Style, footage: Clip[], length
           phosphor_scheme: prev.phosphor_scheme ?? made.phosphor_scheme,
           phosphor_mode: prev.phosphor_mode ?? made.phosphor_mode,
           phosphor_density: prev.phosphor_density ?? made.phosphor_density,
+          flash_mode: prev.flash_mode ?? made.flash_mode,
+          flash_glow: prev.flash_glow ?? made.flash_glow,
           filter_intensity: prev.filter_intensity ?? made.filter_intensity,
+          starred: prev.starred,
           show: prev.show ?? made.show,
         }
       : made
@@ -234,14 +278,16 @@ export default function App() {
   const [shot, setShot] = useState(0)
   const [shuffleKey, setShuffleKey] = useState(0)
   const [timelineZoom, setTimelineZoom] = useState(1)
-  const [sheet, setSheet] = useState<Sheet | null>(null)
+  const [sheet, setSheet] = useState<Sheet | null>(() => readSavedSheet())
   const [clipView, setClipView] = useState<'closed' | 'open' | 'replacing'>('closed')
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [projectEditOpen, setProjectEditOpen] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [switchingProjectId, setSwitchingProjectId] = useState<string | null>(null)
+  const [trimSettledTick, setTrimSettledTick] = useState(0)
   const [helpOpen, setHelpOpen] = useState(false)
   const [muted, setMuted] = useState(false)
-  const [exportsOpen, setExportsOpen] = useState(false)
+  const [exportsOpen, setExportsOpen] = useState(() => readSavedExports())
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchIds, setBatchIds] = useState<string[]>([])
   const [batchRunning, setBatchRunning] = useState(false)
@@ -254,8 +300,20 @@ export default function App() {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const unsaved = useRef<{ id: string; style: Style } | null>(null)
-  const saving = useRef(false)
+  const pendingStylesRef = useRef<Map<string, Style>>(new Map())
+  const styleSavePromiseRef = useRef<Promise<void> | null>(null)
+  const pendingExcludedRef = useRef<Map<string, string[]>>(new Map())
+  const excludedSavePromiseRef = useRef<Promise<void> | null>(null)
+  const pendingTrimsRef = useRef<Map<string, Trim>>(new Map())
+  const trimTimersRef = useRef<Map<string, number>>(new Map())
+  const trimInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const trimPreFlushRef = useRef<Map<string, Promise<void>>>(new Map())
+  const trimTokenRef = useRef(0)
+  const committedTrimKeyRef = useRef<{ id: string; key: string } | null>(null)
+  const pendingVariationsRef = useRef<Map<string, { variations: Variation[]; active: number }>>(new Map())
+  const variationsInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const lastSavedVariationsSigRef = useRef<{ id: string; sig: string } | null>(null)
+  const loadTokenRef = useRef(0)
   const songInputRef = useRef<HTMLInputElement>(null)
   const glowElRef = useRef<HTMLDivElement>(null)
   const rimElRef = useRef<HTMLDivElement>(null)
@@ -307,12 +365,31 @@ export default function App() {
   }
 
   useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
-      if (autoDirectTimerRef.current !== null) window.clearTimeout(autoDirectTimerRef.current)
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    try {
+      if (sheet && PERSISTED_SHEETS.has(sheet)) localStorage.setItem(LAST_SHEET, sheet)
+      else if (sheet === null) localStorage.removeItem(LAST_SHEET)
+    } catch {
+      // Ignore storage quota errors for ephemeral UI prefs.
     }
-  }, [])
+  }, [sheet])
+
+  useEffect(() => {
+    try {
+      if (exportsOpen) localStorage.setItem(LAST_EXPORTS, '1')
+      else localStorage.removeItem(LAST_EXPORTS)
+    } catch {
+      // Ignore storage quota errors for ephemeral UI prefs.
+    }
+  }, [exportsOpen])
+
+  useEffect(() => {
+    if (!project?.id) return
+    try {
+      localStorage.setItem(timelineZoomKey(project.id), String(timelineZoom))
+    } catch {
+      // Ignore storage quota errors for ephemeral UI prefs.
+    }
+  }, [project?.id, timelineZoom])
 
   const render = useRender(project?.id ?? null)
   const player = useLoopPlayer(project ? audioUrl(project.id) : '', trim, muted)
@@ -462,9 +539,309 @@ export default function App() {
     applyHistoryEntry(nextEntry)
   }
 
+  function clearPendingSavesFor(id: string) {
+    pendingStylesRef.current.delete(id)
+    pendingExcludedRef.current.delete(id)
+    pendingTrimsRef.current.delete(id)
+    pendingVariationsRef.current.delete(id)
+    const trimTimer = trimTimersRef.current.get(id)
+    if (trimTimer !== undefined) {
+      window.clearTimeout(trimTimer)
+      trimTimersRef.current.delete(id)
+    }
+    if (loadedProjectIdRef.current === id && saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+  }
+
+  function flushStyleSaves(): Promise<void> {
+    if (styleSavePromiseRef.current) {
+      if (!pendingStylesRef.current.size) return styleSavePromiseRef.current
+      return styleSavePromiseRef.current.then(() => flushStyleSaves())
+    }
+    if (!pendingStylesRef.current.size) return Promise.resolve()
+    const run = (async () => {
+      while (pendingStylesRef.current.size) {
+        const entry = pendingStylesRef.current.entries().next().value as [string, Style] | undefined
+        if (!entry) break
+        const [id, nextStyle] = entry
+        pendingStylesRef.current.delete(id)
+        try {
+          await saveStyle(id, nextStyle)
+          if (loadedProjectIdRef.current === id) setError(null)
+        } catch (e) {
+          fail(e)
+        }
+      }
+    })().finally(() => {
+      styleSavePromiseRef.current = null
+    })
+    styleSavePromiseRef.current = run
+    return run
+  }
+
+  function flushExcludedSaves(): Promise<void> {
+    if (excludedSavePromiseRef.current) {
+      if (!pendingExcludedRef.current.size) return excludedSavePromiseRef.current
+      return excludedSavePromiseRef.current.then(() => flushExcludedSaves())
+    }
+    if (!pendingExcludedRef.current.size) return Promise.resolve()
+    const run = (async () => {
+      while (pendingExcludedRef.current.size) {
+        const entry = pendingExcludedRef.current.entries().next().value as [string, string[]] | undefined
+        if (!entry) break
+        const [id, ids] = entry
+        pendingExcludedRef.current.delete(id)
+        try {
+          await saveExcludedClips(id, ids)
+          if (loadedProjectIdRef.current === id) setError(null)
+        } catch (e) {
+          fail(e)
+        }
+      }
+    })().finally(() => {
+      excludedSavePromiseRef.current = null
+    })
+    excludedSavePromiseRef.current = run
+    return run
+  }
+
+  function flushVariationSave(targetId?: string): Promise<void> {
+    if (saveTimerRef.current !== null && (!targetId || loadedProjectIdRef.current === targetId)) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    const ids = targetId
+      ? pendingVariationsRef.current.has(targetId) ? [targetId] : []
+      : Array.from(pendingVariationsRef.current.keys())
+    const jobs: Promise<void>[] = []
+    if (targetId && variationsInFlightRef.current.has(targetId)) {
+      jobs.push(variationsInFlightRef.current.get(targetId)!)
+    } else if (!targetId) {
+      jobs.push(...variationsInFlightRef.current.values())
+    }
+    for (const id of ids) {
+      const payload = pendingVariationsRef.current.get(id)
+      if (!payload || !payload.variations.length) {
+        pendingVariationsRef.current.delete(id)
+        continue
+      }
+      pendingVariationsRef.current.delete(id)
+      const sig = variationsSig(payload.variations, payload.active)
+      const prev = variationsInFlightRef.current.get(id) ?? Promise.resolve()
+      const task = prev
+        .catch(() => {})
+        .then(() => saveVariations(id, payload.variations, payload.active))
+        .then(
+          () => {
+            if (!pendingVariationsRef.current.has(id) && loadedProjectIdRef.current === id) {
+              lastSavedVariationsSigRef.current = { id, sig }
+            }
+            if (loadedProjectIdRef.current === id) setError(null)
+          },
+          fail,
+        )
+        .finally(() => {
+          if (variationsInFlightRef.current.get(id) === task) {
+            variationsInFlightRef.current.delete(id)
+          }
+        })
+      variationsInFlightRef.current.set(id, task)
+      jobs.push(task)
+    }
+    return jobs.length ? Promise.all(jobs).then(() => {}) : Promise.resolve()
+  }
+
+  function applySavedTrimResponse(id: string, nextTrim: Trim, saved: Project, token: number) {
+    if (loadedProjectIdRef.current !== id || trimTokenRef.current !== token || pendingTrimsRef.current.has(id)) {
+      return
+    }
+    const nextKey = trimKey(nextTrim)
+    committedTrimKeyRef.current = { id, key: nextKey }
+    setProject(saved)
+    const snap = saved.trim_snapshots?.[nextKey]
+    if (snap?.variations?.length) {
+      const restoredActive = Math.max(
+        0,
+        Math.min(snap.active_variation ?? saved.active_variation ?? 0, snap.variations.length - 1),
+      )
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      pendingVariationsRef.current.delete(id)
+      lastSavedVariationsSigRef.current = { id, sig: variationsSig(snap.variations, restoredActive) }
+      setVariations(snap.variations)
+      setActive(restoredActive)
+      setShot((s) => Math.max(0, Math.min(s, Math.max(0, (snap.variations?.[restoredActive]?.shots.length ?? 1) - 1))))
+    }
+    setTrimSettledTick((t) => t + 1)
+  }
+
+  function flushTrimSave(targetId?: string, syncForUnload = false): Promise<void> {
+    const ids = targetId
+      ? [targetId]
+      : Array.from(new Set([
+          ...pendingTrimsRef.current.keys(),
+          ...trimTimersRef.current.keys(),
+          ...trimInFlightRef.current.keys(),
+          ...trimPreFlushRef.current.keys(),
+        ]))
+    const jobs: Promise<void>[] = []
+    for (const id of ids) {
+      const timer = trimTimersRef.current.get(id)
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+        trimTimersRef.current.delete(id)
+      }
+      const nextTrim = pendingTrimsRef.current.get(id)
+      const existing = trimInFlightRef.current.get(id)
+      const preFlush = trimPreFlushRef.current.get(id)
+      if (!nextTrim) {
+        if (existing) jobs.push(existing)
+        if (preFlush) jobs.push(preFlush)
+        continue
+      }
+      pendingTrimsRef.current.delete(id)
+      trimPreFlushRef.current.delete(id)
+      const token = ++trimTokenRef.current
+      if (syncForUnload) {
+        // Unload/pagehide must dispatch synchronously so keepalive fetches start before teardown.
+        const task = saveTrim(id, nextTrim)
+          .then(
+            (saved) => {
+              applySavedTrimResponse(id, nextTrim, saved, token)
+              if (loadedProjectIdRef.current === id) setError(null)
+            },
+            fail,
+          )
+          .finally(() => {
+            if (trimInFlightRef.current.get(id) === task) trimInFlightRef.current.delete(id)
+          })
+        trimInFlightRef.current.set(id, task)
+        jobs.push(task)
+      } else {
+        const waitFor = Promise.all([
+          existing?.catch(() => {}) ?? Promise.resolve(),
+          preFlush?.catch(() => {}) ?? Promise.resolve(),
+        ])
+        const task = waitFor
+          .then(() => saveTrim(id, nextTrim))
+          .then(
+            (saved) => {
+              applySavedTrimResponse(id, nextTrim, saved, token)
+              if (loadedProjectIdRef.current === id) setError(null)
+            },
+            fail,
+          )
+          .finally(() => {
+            if (trimInFlightRef.current.get(id) === task) trimInFlightRef.current.delete(id)
+            if (pendingTrimsRef.current.has(id)) void flushTrimSave(id)
+          })
+        trimInFlightRef.current.set(id, task)
+        jobs.push(task)
+      }
+    }
+    return jobs.length ? Promise.all(jobs).then(() => {}) : Promise.resolve()
+  }
+
+  function flushAllPendingSaves(syncForUnload = false): Promise<void> {
+    if (syncForUnload) {
+      // Flush variations BEFORE trim so the backend/IDB snapshots the latest edits under the outgoing trim.
+      void flushVariationSave()
+      void flushStyleSaves()
+      void flushExcludedSaves()
+      void flushTrimSave(undefined, true)
+      return Promise.resolve()
+    }
+    return (async () => {
+      await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves()])
+      await flushTrimSave()
+      // Drain anything queued while awaiting the previous batch.
+      if (
+        pendingVariationsRef.current.size ||
+        pendingStylesRef.current.size ||
+        pendingExcludedRef.current.size ||
+        pendingTrimsRef.current.size
+      ) {
+        await Promise.all([flushVariationSave(), flushStyleSaves(), flushExcludedSaves()])
+        await flushTrimSave()
+      }
+    })()
+  }
+
+  const flushUnloadRef = useRef<() => void>(() => {})
+  flushUnloadRef.current = () => {
+    void flushAllPendingSaves(true)
+  }
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') flushUnloadRef.current()
+    }
+    const onPageHide = () => flushUnloadRef.current()
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('beforeunload', onPageHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('beforeunload', onPageHide)
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+      if (autoDirectTimerRef.current !== null) window.clearTimeout(autoDirectTimerRef.current)
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+      for (const timer of trimTimersRef.current.values()) window.clearTimeout(timer)
+      trimTimersRef.current.clear()
+      flushUnloadRef.current()
+    }
+  }, [])
+
   function changeTrim(id: string, next: Trim) {
+    const nextKey = trimKey(next)
+    const committed = committedTrimKeyRef.current
+    if (
+      committed?.id === id &&
+      committed.key !== nextKey &&
+      !pendingTrimsRef.current.has(id) &&
+      !trimPreFlushRef.current.has(id)
+    ) {
+      // Capture and flush outgoing timeframe's latest variations synchronously before React re-renders fitVariations.
+      const latest = latestRef.current
+      if (latest.project?.id === id && latest.variations.length) {
+        const sig = variationsSig(latest.variations, latest.active)
+        const isDirty =
+          pendingVariationsRef.current.has(id) ||
+          lastSavedVariationsSigRef.current?.id !== id ||
+          lastSavedVariationsSigRef.current.sig !== sig
+        if (isDirty) {
+          if (saveTimerRef.current !== null) {
+            window.clearTimeout(saveTimerRef.current)
+            saveTimerRef.current = null
+          }
+          pendingVariationsRef.current.delete(id)
+          const prevInFlight = variationsInFlightRef.current.get(id) ?? Promise.resolve()
+          const pre = prevInFlight
+            .catch(() => {})
+            .then(() => saveVariations(id, latest.variations, latest.active))
+            .then(() => {
+              if (loadedProjectIdRef.current === id) {
+                lastSavedVariationsSigRef.current = { id, sig }
+              }
+            }, fail)
+          trimPreFlushRef.current.set(id, pre)
+        }
+      }
+    }
     setTrim(next)
-    saveTrim(id, next).then(() => setError(null), fail)
+    pendingTrimsRef.current.set(id, next)
+    const oldTimer = trimTimersRef.current.get(id)
+    if (oldTimer !== undefined) window.clearTimeout(oldTimer)
+    const timer = window.setTimeout(() => {
+      trimTimersRef.current.delete(id)
+      void flushTrimSave(id)
+    }, 180)
+    trimTimersRef.current.set(id, timer)
   }
 
   async function changeStyle(id: string, next: Style, opts?: { skipLoopToast?: boolean }) {
@@ -480,34 +857,32 @@ export default function App() {
         }
       }
     }
-    unsaved.current = { id, style: next }
-    if (saving.current) return
-    saving.current = true
-    while (unsaved.current) {
-      const save = unsaved.current
-      unsaved.current = null
-      await saveStyle(save.id, save.style).then(() => setError(null), fail)
-    }
-    saving.current = false
+    pendingStylesRef.current.set(id, next)
+    await flushStyleSaves()
   }
 
   function changeExcluded(id: string, ids: string[]) {
     setExcluded(ids)
-    saveExcludedClips(id, ids).then(() => setError(null), fail)
+    pendingExcludedRef.current.set(id, ids)
+    void flushExcludedSaves()
   }
 
-  function open(next: Project) {
-    // Flush any pending debounced variation save for the previous project before switching
+  function open(next: Project, token?: number) {
+    if (token !== undefined && loadTokenRef.current !== token) return
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
-      const prev = latestRef.current
-      if (prev.project && prev.project.id !== next.id && prev.variations.length && loadedProjectIdRef.current === prev.project.id) {
-        void saveVariations(prev.project.id, prev.variations, prev.active).catch(fail)
-      }
+    }
+    const prevId = loadedProjectIdRef.current
+    if (prevId && prevId !== next.id) {
+      void flushAllPendingSaves(true)
     }
     loadedProjectIdRef.current = next.id
     localStorage.setItem(LAST_PROJECT, next.id)
+    const clampedActive = Math.max(0, Math.min(next.active_variation ?? 0, Math.max(0, (next.variations?.length ?? 1) - 1)))
+    lastSavedVariationsSigRef.current = next.variations?.length
+      ? { id: next.id, sig: variationsSig(next.variations, clampedActive) }
+      : null
     setProject(next)
     setStyle(next.style)
     setExcluded(next.excluded_clips ?? [])
@@ -515,23 +890,49 @@ export default function App() {
     setUndoStack([])
     setRedoStack([])
     setAutoDirectSummary(null)
-    setActive(Math.max(0, Math.min(next.active_variation ?? 0, Math.max(0, (next.variations?.length ?? 1) - 1))))
+    setToast(null)
+    setActive(clampedActive)
     setShot(0)
+    setTimelineZoom(readTimelineZoom(next.id))
     setClipView('closed')
     setProjectMenuOpen(false)
     setProjectEditOpen(false)
     setRenaming(null)
     if (next.trim_start !== null && next.trim_end !== null) {
+      committedTrimKeyRef.current = { id: next.id, key: trimKey({ start: next.trim_start, end: next.trim_end }) }
       setTrim({ start: next.trim_start, end: next.trim_end })
       setClock(next.trim_start)
     } else {
       const win = windowAt(next, next.suggested_start, 30)
-      changeTrim(next.id, win)
+      committedTrimKeyRef.current = { id: next.id, key: trimKey(win) }
+      setTrim(win)
       setClock(win.start)
+      pendingTrimsRef.current.set(next.id, win)
+      void flushTrimSave(next.id)
+    }
+  }
+
+  async function switchProject(targetId: string) {
+    setProjectMenuOpen(false)
+    setProjectEditOpen(false)
+    setRenaming(null)
+    if (targetId === loadedProjectIdRef.current) return
+    const token = ++loadTokenRef.current
+    setSwitchingProjectId(targetId)
+    try {
+      await flushAllPendingSaves(false)
+      const next = await getProject(targetId)
+      if (loadTokenRef.current !== token) return
+      open(next, token)
+    } catch (e) {
+      if (loadTokenRef.current === token) fail(e)
+    } finally {
+      if (loadTokenRef.current === token) setSwitchingProjectId(null)
     }
   }
 
   useEffect(() => {
+    const token = ++loadTokenRef.current
     getHealth().then((health) => {
       if (!health.ffmpeg_ok) setSetup("FFmpeg isn't installed, so clips and videos can't be made.")
       else if (!health.captions_ok) setSetup("This FFmpeg can't draw captions. Install a build that includes the subtitles filter.")
@@ -539,32 +940,50 @@ export default function App() {
     listProjects()
       .then(async (list) => {
         setProjects(list)
+        if (loadTokenRef.current !== token) return
         const last = localStorage.getItem(LAST_PROJECT)
         const pick = list.find((p) => p.id === last) ?? list[0]
-        if (pick) open(await getProject(pick.id))
+        if (pick) {
+          const loaded = await getProject(pick.id)
+          if (loadTokenRef.current === token) open(loaded, token)
+        }
       })
       .catch(fail)
     listClips().then(setClips, fail)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     if (!project || !trim || !style || !footage.length || !beatLengths.length) return
-    setVariations((prev) => {
-      const next = fitVariations(prev.length ? prev : project.variations ?? [], style, footage, beatLengths, trim.end - trim.start)
-      setActive((n) => Math.max(0, Math.min(n, next.length - 1)))
-      const longest = Math.max(1, beatLengths.length, ...next.map((item) => item.shots.length))
-      setShot((n) => Math.max(0, Math.min(n, longest - 1)))
-      return next
-    })
-  }, [project?.id, trim?.start, trim?.end, style?.cut_density, footage, beatLengths.join(',')])
+    if (pendingTrimsRef.current.has(project.id) || trimInFlightRef.current.has(project.id)) return
+    const prev = loadedProjectIdRef.current === project.id ? latestRef.current.variations : []
+    const source = prev.length ? prev : project.variations ?? []
+    const next = fitVariations(source, style, footage, beatLengths, trim.end - trim.start)
+    const nextActive = Math.max(0, Math.min(latestRef.current.active, next.length - 1))
+    const longest = Math.max(1, beatLengths.length, ...next.map((item) => item.shots.length))
+    const nextShot = Math.max(0, Math.min(latestRef.current.shot, longest - 1))
+    if (variationsSig(next, nextActive) !== variationsSig(prev, latestRef.current.active)) {
+      setVariations(next)
+    }
+    if (nextActive !== latestRef.current.active) setActive(nextActive)
+    if (nextShot !== latestRef.current.shot) setShot(nextShot)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, trim?.start, trim?.end, style?.cut_density, footage, beatLengths.join(','), trimSettledTick])
 
   useEffect(() => {
     if (!project || !variations.length || loadedProjectIdRef.current !== project.id) return
+    if (pendingTrimsRef.current.has(project.id) || trimInFlightRef.current.has(project.id)) return
     const targetId = project.id
+    const sig = variationsSig(variations, active)
+    if (lastSavedVariationsSigRef.current?.id === targetId && lastSavedVariationsSigRef.current.sig === sig) {
+      pendingVariationsRef.current.delete(targetId)
+      return
+    }
+    pendingVariationsRef.current.set(targetId, { variations, active })
     const timer = window.setTimeout(() => {
-      saveTimerRef.current = null
+      if (saveTimerRef.current === timer) saveTimerRef.current = null
       if (loadedProjectIdRef.current === targetId) {
-        saveVariations(targetId, variations, active).catch(fail)
+        void flushVariationSave(targetId)
       }
     }, 250)
     saveTimerRef.current = timer
@@ -572,7 +991,8 @@ export default function App() {
       window.clearTimeout(timer)
       if (saveTimerRef.current === timer) saveTimerRef.current = null
     }
-  }, [project?.id, variations, active])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, variations, active, trimSettledTick])
 
   // Sync playhead smoothly ONLY while playing (stops idle 60fps re-renders across the workspace)
   useEffect(() => {
@@ -722,8 +1142,7 @@ export default function App() {
     let done = 0
     const failed: string[] = []
     try {
-      while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
-      if (project && variations.length) await saveVariations(project.id, variations, active)
+      await flushAllPendingSaves(false)
       for (let index = 0; index < ids.length; index++) {
         if (batchCancel.current) break
         const item = ids[index]
@@ -929,8 +1348,10 @@ export default function App() {
     setError(null)
     try {
       const created = await uploadSong(file)
+      await flushAllPendingSaves(false)
+      const token = ++loadTokenRef.current
       setProjects((list) => [{ id: created.id, name: created.name }, ...list])
-      open(created)
+      open(created, token)
     } catch (e) {
       fail(e)
     } finally {
@@ -940,8 +1361,9 @@ export default function App() {
 
   async function generate(draft: boolean) {
     if (!project) return
-    while (saving.current) await new Promise((resolve) => setTimeout(resolve, 50))
-    if (variations.length) await saveVariations(project.id, variations, active)
+    const targetId = project.id
+    await flushAllPendingSaves(false)
+    if (loadedProjectIdRef.current !== targetId) return
     setExportsOpen(true)
     await render.run((id) => startRender(id, draft))
   }
@@ -983,31 +1405,58 @@ export default function App() {
 
   function commitRename() {
     if (!project || renaming === null) return
+    const targetId = project.id
     const name = renaming.trim()
     setRenaming(null)
     setProjectEditOpen(false)
     if (!name || name === project.name) return
-    renameProject(project.id, name).then(() => {
-      setProjects((list) => list.map((p) => (p.id === project.id ? { ...p, name } : p)))
-      setProject((now) => (now?.id === project.id ? { ...now, name } : now))
+    renameProject(targetId, name).then(() => {
+      setProjects((list) => list.map((p) => (p.id === targetId ? { ...p, name } : p)))
+      setProject((now) => (now?.id === targetId ? { ...now, name } : now))
     }, fail)
   }
 
   async function removeCurrentProject() {
     if (!project) return
+    const deletedId = project.id
     setProjectEditOpen(false)
     setProjectMenuOpen(false)
     if (!window.confirm(`Delete "${project.name}" and all its videos? Your footage stays.`)) return
     try {
-      await deleteProject(project.id)
-      const rest = projects.filter((p) => p.id !== project.id)
+      clearPendingSavesFor(deletedId)
+      const token = ++loadTokenRef.current
+      await deleteProject(deletedId)
+      try {
+        localStorage.removeItem(timelineZoomKey(deletedId))
+        localStorage.removeItem(`beatcut.trimView.${deletedId}`)
+      } catch {
+        // Ignore storage errors.
+      }
+      const rest = projects.filter((p) => p.id !== deletedId)
       setProjects(rest)
-      if (rest[0]) open(await getProject(rest[0].id))
-      else {
+      if (loadTokenRef.current !== token) return
+      if (rest[0]) {
+        const loaded = await getProject(rest[0].id)
+        if (loadTokenRef.current === token) open(loaded, token)
+      } else {
+        loadedProjectIdRef.current = null
+        committedTrimKeyRef.current = null
+        lastSavedVariationsSigRef.current = null
+        try {
+          localStorage.removeItem(LAST_PROJECT)
+        } catch {
+          // Ignore storage errors.
+        }
         setProject(null)
         setTrim(null)
         setStyle(null)
+        setExcluded([])
         setVariations([])
+        setActive(0)
+        setShot(0)
+        setUndoStack([])
+        setRedoStack([])
+        setClock(0)
       }
     } catch (e) {
       fail(e)
@@ -1026,137 +1475,143 @@ export default function App() {
         ? 'Presets'
         : 'Studio'
 
-  const lookColumn = project && style && current && (
-    <div className="relative flex min-h-full flex-col gap-4 pb-20">
-      {/* PROJECT selector + EDIT (moved from top bar into left panel, exact Viryl layout) */}
-      <div ref={projectMenuRef} className="relative">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[9.5px] font-semibold tracking-[0.22em] text-white/45 uppercase">Project</span>
-          <button
-            type="button"
-            onClick={() => {
-              setProjectMenuOpen(false)
-              setProjectEditOpen((openNow) => !openNow)
-            }}
-            className="inline-flex items-center gap-1 text-[9.5px] font-semibold tracking-[0.16em] text-white/50 uppercase transition hover:text-white"
-          >
-            <Pencil size={10} aria-hidden /> Edit
-          </button>
-        </div>
-
+  const projectCard = project && (
+    <div ref={projectMenuRef} className="relative">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[9.5px] font-semibold tracking-[0.22em] text-white/45 uppercase">
+          Project{projects.length > 1 ? ` · ${projects.length}` : ''}
+        </span>
         <button
           type="button"
-          aria-expanded={projectMenuOpen}
           onClick={() => {
-            setProjectEditOpen(false)
-            setProjectMenuOpen((openNow) => !openNow)
+            setProjectMenuOpen(false)
+            setProjectEditOpen((openNow) => !openNow)
           }}
-          className="flex w-full items-center gap-2.5 rounded-2xl border border-white/[0.12] bg-[#0d0d0d] p-2.5 text-left transition hover:border-white/[0.22]"
+          className="inline-flex items-center gap-1 text-[9.5px] font-semibold tracking-[0.16em] text-white/50 uppercase transition hover:text-white"
         >
-          <span className="flex size-[34px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/[0.08] bg-[#161618]">
-            {project.cover ? (
-              <img src={coverUrl(project.id, project.cover)} alt="" className="size-full object-cover" />
-            ) : (
-              <AudioWaveform size={15} className="text-white/75" aria-hidden />
-            )}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12.5px] font-semibold tracking-[0.02em] text-white uppercase">
-              {project.name}
-            </span>
-            <span className="block truncate text-[10.5px] text-white/45 tabular-nums">
-              {project.bpm} BPM · {project.sections.length} {project.sections.length === 1 ? 'section' : 'sections'}
-            </span>
-          </span>
-          <ChevronDown
-            size={14}
-            className={`shrink-0 text-white/45 transition-transform ${projectMenuOpen ? 'rotate-180' : ''}`}
-            aria-hidden
-          />
+          <Pencil size={10} aria-hidden /> Edit
         </button>
+      </div>
 
-        {/* Custom Obsidian Project Switcher Dropdown */}
-        {projectMenuOpen && (
-          <div className="absolute inset-x-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-white/[0.12] bg-[#111113] p-1 shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
-            <div className="max-h-52 overflow-y-auto">
-              {projects.map((p) => {
-                const selected = p.id === project.id
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => getProject(p.id).then(open).catch(fail)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11.5px] transition ${
-                      selected ? 'bg-white/[0.08] font-semibold text-white' : 'text-white/70 hover:bg-white/[0.05] hover:text-white'
-                    }`}
-                  >
-                    <span className="truncate">{p.name}</span>
-                    {selected && <Check size={12} className="shrink-0 text-white" aria-hidden />}
-                  </button>
-                )
-              })}
-            </div>
-            <div className="mt-1 border-t border-white/[0.07] pt-1">
+      <button
+        type="button"
+        aria-expanded={projectMenuOpen}
+        disabled={switchingProjectId !== null}
+        onClick={() => {
+          setProjectEditOpen(false)
+          setProjectMenuOpen((openNow) => !openNow)
+        }}
+        className="flex w-full items-center gap-2.5 rounded-2xl border border-white/[0.12] bg-[#0d0d0d] p-2.5 text-left transition hover:border-white/[0.22] disabled:opacity-70"
+      >
+        <span className="flex size-[34px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/[0.08] bg-[#161618]">
+          {project.cover ? (
+            <img src={coverUrl(project.id, project.cover)} alt="" className="size-full object-cover" />
+          ) : (
+            <AudioWaveform size={15} className="text-white/75" aria-hidden />
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12.5px] font-semibold tracking-[0.02em] text-white uppercase">
+            {switchingProjectId ? 'Switching…' : project.name}
+          </span>
+          <span className="block truncate text-[10.5px] text-white/45 tabular-nums">
+            {project.bpm} BPM · {project.sections.length} {project.sections.length === 1 ? 'section' : 'sections'}
+          </span>
+        </span>
+        <ChevronDown
+          size={14}
+          className={`shrink-0 text-white/45 transition-transform ${projectMenuOpen ? 'rotate-180' : ''}`}
+          aria-hidden
+        />
+      </button>
+
+      {/* Custom Obsidian Project Switcher Dropdown */}
+      {projectMenuOpen && (
+        <div className="absolute inset-x-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-white/[0.12] bg-[#111113] p-1 shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
+          <div className="max-h-52 overflow-y-auto">
+            {projects.map((p) => {
+              const selected = p.id === project.id
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => void switchProject(p.id)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11.5px] transition ${
+                    selected ? 'bg-white/[0.08] font-semibold text-white' : 'text-white/70 hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  <span className="truncate">{p.name}</span>
+                  {selected && <Check size={12} className="shrink-0 text-white" aria-hidden />}
+                </button>
+              )
+            })}
+          </div>
+          <div className="mt-1 border-t border-white/[0.07] pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setProjectMenuOpen(false)
+                songInputRef.current?.click()
+              }}
+              className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-[11px] font-medium text-white/75 transition hover:bg-white/[0.06] hover:text-white"
+            >
+              <Plus size={12} aria-hidden /> New project from song
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Edit Popover (Rename / Delete) */}
+      {projectEditOpen && (
+        <div className="absolute inset-x-0 top-full z-30 mt-1.5 rounded-xl border border-white/[0.12] bg-[#111113] p-2 shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
+          {renaming !== null ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                commitRename()
+              }}
+              className="flex gap-1.5"
+            >
+              <input
+                autoFocus
+                value={renaming}
+                onChange={(e) => setRenaming(e.target.value)}
+                placeholder="Project name"
+                className="min-w-0 flex-1 rounded-lg border border-white/[0.14] bg-[#0a0a0b] px-2.5 py-1.5 text-[11.5px] text-white outline-none focus:border-white/35"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-white px-2.5 text-[10px] font-semibold tracking-[0.08em] text-black uppercase"
+              >
+                Save
+              </button>
+            </form>
+          ) : (
+            <div className="flex flex-col gap-0.5">
               <button
                 type="button"
-                onClick={() => {
-                  setProjectMenuOpen(false)
-                  songInputRef.current?.click()
-                }}
-                className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-[11px] font-medium text-white/75 transition hover:bg-white/[0.06] hover:text-white"
+                onClick={() => setRenaming(project.name)}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/80 transition hover:bg-white/[0.06] hover:text-white"
               >
-                <Plus size={12} aria-hidden /> New project from song
+                <Pencil size={12} aria-hidden /> Rename project
+              </button>
+              <button
+                type="button"
+                onClick={removeCurrentProject}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-red-300/85 transition hover:bg-red-500/15 hover:text-red-200"
+              >
+                <Trash2 size={12} aria-hidden /> Delete project
               </button>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+      )}
+    </div>
+  )
 
-        {/* Inline Edit Popover (Rename / Delete) */}
-        {projectEditOpen && (
-          <div className="absolute inset-x-0 top-full z-30 mt-1.5 rounded-xl border border-white/[0.12] bg-[#111113] p-2 shadow-[0_18px_40px_rgba(0,0,0,0.85)]">
-            {renaming !== null ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  commitRename()
-                }}
-                className="flex gap-1.5"
-              >
-                <input
-                  autoFocus
-                  value={renaming}
-                  onChange={(e) => setRenaming(e.target.value)}
-                  placeholder="Project name"
-                  className="min-w-0 flex-1 rounded-lg border border-white/[0.14] bg-[#0a0a0b] px-2.5 py-1.5 text-[11.5px] text-white outline-none focus:border-white/35"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-white px-2.5 text-[10px] font-semibold tracking-[0.08em] text-black uppercase"
-                >
-                  Save
-                </button>
-              </form>
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => setRenaming(project.name)}
-                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/80 transition hover:bg-white/[0.06] hover:text-white"
-                >
-                  <Pencil size={12} aria-hidden /> Rename project
-                </button>
-                <button
-                  type="button"
-                  onClick={removeCurrentProject}
-                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-red-300/85 transition hover:bg-red-500/15 hover:text-red-200"
-                >
-                  <Trash2 size={12} aria-hidden /> Delete project
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+  const lookColumn = project && style && current && (
+    <div className="relative flex min-h-full flex-col gap-4 pb-20">
+      {projectCard}
 
       {/* SECTION card + MANAGE link */}
       <div>
@@ -1235,12 +1690,15 @@ export default function App() {
           player={player}
           onTrim={(next) => changeTrim(project.id, next)}
           onTempo={async (factor) => {
+            const targetId = project.id
+            const token = loadTokenRef.current
             try {
-              const next = await saveTempo(project.id, factor)
+              const next = await saveTempo(targetId, factor)
+              if (loadedProjectIdRef.current !== targetId || loadTokenRef.current !== token) return
               setProject(next)
               changeTrim(next.id, windowAt(next, trim.start, trim.end - trim.start))
             } catch (e) {
-              fail(e)
+              if (loadedProjectIdRef.current === targetId) fail(e)
             }
           }}
         />
@@ -1652,13 +2110,22 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         {/* Left Control Panel (250px exact Viryl width) */}
         <aside className="hidden w-[250px] shrink-0 overflow-y-auto border-r border-white/[0.12] bg-[#09090b] p-4 md:block">
-          {lookColumn ?? (
+          {lookColumn ?? (projectCard ? (
+            <div className="flex flex-col gap-4">
+              {projectCard}
+              <div className="rounded-xl border border-dashed border-white/[0.10] bg-white/[0.02] p-4 text-center">
+                <Film size={18} className="mx-auto mb-2 text-white/25" aria-hidden />
+                <p className="text-xs font-medium text-white/60">No footage yet</p>
+                <p className="mt-1 text-[11px] text-white/35">Add MP4 or MOV clips on the right to preview and style.</p>
+              </div>
+            </div>
+          ) : (
             <div className="flex h-full flex-col justify-center text-center">
               <Music size={20} className="mx-auto mb-2 text-white/25" aria-hidden />
               <p className="text-xs font-medium text-white/60">No song loaded</p>
               <p className="mt-1 text-[11px] text-white/35">Drop a track to unlock filters, styles, and beat cuts.</p>
             </div>
-          )}
+          ))}
         </aside>
 
         {/* Center Stage */}
@@ -2127,7 +2594,12 @@ export default function App() {
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-5">
-              {sheet === 'Look' && (lookColumn ?? <p className="text-sm text-white/45">Add a song first.</p>)}
+              {sheet === 'Look' && (lookColumn ?? (projectCard ? (
+                <div className="space-y-4">
+                  {projectCard}
+                  <p className="text-sm text-white/45">Add footage to preview and style.</p>
+                </div>
+              ) : <p className="text-sm text-white/45">Add a song first.</p>))}
               {sheet === 'Clip' && (clipPanel(true) || <p className="text-sm text-white/45">Tap a clip on the timeline.</p>)}
               {sheet === 'Song' && songColumn}
               {sheet === 'Media' && <div className="h-[60dvh]">{media}</div>}
@@ -2139,7 +2611,10 @@ export default function App() {
                     trim={trim}
                     buffer={player.buffer}
                     onEdit={() => player.playing && player.toggle()}
-                    onChange={(lyrics) => setProject((now) => (now ? { ...now, lyrics } : now))}
+                    onChange={(lyrics) => {
+                      const targetId = project.id
+                      setProject((now) => (now?.id === targetId ? { ...now, lyrics } : now))
+                    }}
                   />
                 ) : (
                   <p className="text-sm text-white/45">Add a song first.</p>

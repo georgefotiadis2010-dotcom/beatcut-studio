@@ -1,10 +1,17 @@
 // Projects, clips and finished videos, kept in this browser with IndexedDB.
-import type { Board, Clip, Project, Style, Template, Word } from '../api'
+import type { Board, Clip, Lyrics, Project, Style, Template, Variation, Word } from '../api'
+
+export type TrimSnapshot = {
+  lyrics?: Lyrics
+  variations?: Variation[]
+  active_variation?: number
+}
 
 export type StoredProject = Project & {
   created_at: string
   energy_curve: number[]
   detected: Pick<Project, 'bpm' | 'beats' | 'downbeats'>
+  trim_snapshots?: Record<string, TrimSnapshot>
 }
 export type StoredClip = Clip & { added_at: string }
 /** Everything needed to make a video again. */
@@ -60,7 +67,17 @@ function open(): Promise<IDBDatabase> {
         if (name === 'videos') store.createIndex('project', 'project')
       }
     }
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => {
+      const db = request.result
+      db.onclose = () => {
+        if (opening) opening = null
+      }
+      db.onversionchange = () => {
+        db.close()
+        opening = null
+      }
+      resolve(db)
+    }
     request.onerror = () => {
       opening = null
       reject(new Error("This browser won't let BeatCut save anything. Turn off private browsing and try again."))
@@ -96,20 +113,42 @@ export const remove = (name: keyof Stores, id: string) => run(name, 'readwrite',
 export const videosOf = (project: string) =>
   run<StoredVideo[]>('videos', 'readonly', (s) => s.index('project').getAll(project))
 
-/** Change some fields in one step, so two saves at once can't undo each other. */
-export async function updateProject(id: string, changes: Partial<StoredProject>): Promise<StoredProject> {
+/** Atomically read, transform, and write one project in a single transaction so concurrent saves never race. */
+export async function modifyProject(
+  id: string,
+  mutate: (current: StoredProject) => Partial<StoredProject> | null,
+): Promise<{ project: StoredProject; previous: StoredProject }> {
   const db = await open()
   return new Promise((resolve, reject) => {
     const transaction = db.transaction('projects', 'readwrite')
     const projects = transaction.objectStore('projects')
+    let previous: StoredProject
     let saved: StoredProject
+    let customError: unknown = null
     const request = projects.get(id)
     request.onsuccess = () => {
-      if (!request.result) return transaction.abort()
-      saved = { ...request.result, ...changes }
-      projects.put(saved)
+      if (!request.result) {
+        customError = new Error('Project not found.')
+        transaction.abort()
+        return
+      }
+      previous = request.result
+      try {
+        const changes = mutate(previous)
+        saved = changes ? { ...previous, ...changes } : previous
+        if (changes) projects.put(saved)
+      } catch (err) {
+        customError = err
+        transaction.abort()
+      }
     }
-    transaction.oncomplete = () => resolve(saved)
-    transaction.onabort = () => reject(transaction.error ? failure(transaction.error) : new Error('Project not found.'))
+    transaction.oncomplete = () => resolve({ project: saved, previous })
+    transaction.onabort = () => reject(customError ?? (transaction.error ? failure(transaction.error) : new Error('Project not found.')))
   })
+}
+
+/** Change some fields in one step, so two saves at once can't undo each other. */
+export async function updateProject(id: string, changes: Partial<StoredProject>): Promise<StoredProject> {
+  const { project } = await modifyProject(id, () => changes)
+  return project
 }

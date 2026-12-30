@@ -10,6 +10,8 @@ import {
   createFilterProcessor,
   DEFAULT_DOTS_COLOR,
   DEFAULT_DOTS_SIZE,
+  DEFAULT_FLASH_GLOW,
+  DEFAULT_FLASH_MODE,
   DEFAULT_GODRAYS_INTENSITY,
   DEFAULT_MONITOR_SCHEME,
   drawOverlays,
@@ -161,6 +163,8 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
   const phosphorScheme = style.phosphor_scheme ?? 'green'
   const phosphorMode = style.phosphor_mode ?? 'dot'
   const phosphorDensity = style.phosphor_density ?? 'med'
+  const flashMode = style.flash_mode ?? DEFAULT_FLASH_MODE
+  const flashGlow = style.flash_glow ?? DEFAULT_FLASH_GLOW
   const rawFilterIntensity = style.filter_intensity
   const anyShotFilter = recipe.shots.some((shot) => resolveVideoFilter(shot.filter) !== 'none')
   const seamlessLoop = Boolean(style.seamless_loop)
@@ -325,6 +329,8 @@ export async function renderVideo({ recipe, song, cover, clips, onProgress, canc
                     phosphorScheme,
                     phosphorMode,
                     phosphorDensity,
+                    flashMode,
+                    flashGlow,
                     intensity: shotIntensity,
                   },
                   filterTime,

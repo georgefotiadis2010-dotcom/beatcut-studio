@@ -115,12 +115,35 @@ function TimeInput({
   )
 }
 
+function readTrimView(projectId: string): { zoom: number; snap: boolean } {
+  try {
+    const raw = localStorage.getItem(`beatcut.trimView.${projectId}`)
+    if (!raw) return { zoom: 1, snap: true }
+    const parsed = JSON.parse(raw) as { zoom?: unknown; snap?: unknown }
+    const zoom = typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom)
+      ? Math.max(1, Math.min(16, parsed.zoom))
+      : 1
+    const snap = typeof parsed.snap === 'boolean' ? parsed.snap : true
+    return { zoom, snap }
+  } catch {
+    return { zoom: 1, snap: true }
+  }
+}
+
 export default function TrimEditor({ project, trim, onTrim, onTempo, player }: Props) {
   const own = useLoopPlayer(player ? '' : audioUrl(project.id), player ? null : trim)
   const { buffer, error, playing, toggle, position } = player ?? own
-  const [zoom, setZoom] = useState(1)
-  const [snap, setSnap] = useState(true)
+  const [zoom, setZoom] = useState(() => readTrimView(project.id).zoom)
+  const [snap, setSnap] = useState(() => readTrimView(project.id).snap)
   const [focusToken, setFocusToken] = useState(0)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`beatcut.trimView.${project.id}`, JSON.stringify({ zoom, snap }))
+    } catch {
+      // Ignore storage quota errors for ephemeral UI prefs.
+    }
+  }, [project.id, zoom, snap])
 
   const length = trim.end - trim.start
   const beat = 60 / project.bpm

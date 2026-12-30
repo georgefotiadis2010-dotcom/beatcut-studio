@@ -18,6 +18,7 @@ export type ActiveVideoFilter =
   | 'godrays'
   | 'monitor'
   | 'bw'
+  | 'flash'
   | 'film'
   | 'phosphor'
 
@@ -38,6 +39,7 @@ export type MonitorScheme = 'blue' | 'ice' | 'amber' | 'cyan' | 'pink' | 'rgb'
 export type PhosphorScheme = 'green' | 'amber' | 'cyan' | 'pink' | 'blue' | 'mono'
 export type PhosphorMode = 'dot' | 'crt' | 'dither'
 export type PhosphorDensity = 'fine' | 'med' | 'bold'
+export type FlashMode = 'noir' | 'trix' | 'strobe'
 
 export type FilterDef = {
   id: ActiveVideoFilter
@@ -63,6 +65,7 @@ export const FILTER_PRESETS: FilterDef[] = [
   { id: 'godrays', label: 'God Rays', activeLabel: 'god rays', fromRecording: true, css: 'brightness(1.1) contrast(0.92)' },
   { id: 'monitor', label: 'Monitor', activeLabel: 'monitor', fromRecording: true, css: 'saturate(0.85) contrast(1.15)' },
   { id: 'bw', label: 'B&W', activeLabel: 'b&w', fromRecording: true, css: 'grayscale(1) contrast(1.22)' },
+  { id: 'flash', label: 'Flash', activeLabel: 'flash', css: 'grayscale(1) contrast(1.55) brightness(0.92)' },
   { id: 'film', label: 'Film', activeLabel: 'film', css: 'contrast(1.04) saturate(1.12) hue-rotate(-6deg)' },
   { id: 'phosphor', label: 'Phosphor', activeLabel: 'phosphor', css: 'grayscale(1) contrast(1.38) brightness(0.92)' },
 ]
@@ -116,6 +119,12 @@ export const PHOSPHOR_DENSITIES: { id: PhosphorDensity; label: string }[] = [
   { id: 'fine', label: 'Fine' },
   { id: 'med', label: 'Med' },
   { id: 'bold', label: 'Bold' },
+]
+
+export const FLASH_MODES: { id: FlashMode; label: string; desc: string }[] = [
+  { id: 'noir', label: 'Noir', desc: 'Painterly Kuwahara, cool charcoal & halation' },
+  { id: 'trix', label: 'Tri-X', desc: 'Pushed 35mm silver-gelatin & clumpy grain' },
+  { id: 'strobe', label: 'Strobe', desc: 'Deep glow, anamorphic streak & motion echo' },
 ]
 
 export type PhosphorSchemeDef = {
@@ -196,6 +205,8 @@ export const DEFAULT_DOTS_SIZE = 0.28
 export const DEFAULT_DOTS_COLOR: DotsColorMode = 'white'
 export const DEFAULT_MONITOR_SCHEME: MonitorScheme = 'ice'
 export const DEFAULT_GODRAYS_INTENSITY = 0.6
+export const DEFAULT_FLASH_MODE: FlashMode = 'noir'
+export const DEFAULT_FLASH_GLOW = 0.72
 
 /** Maps legacy CSS filter IDs seamlessly onto the real WebGL2 filter modes. */
 export function resolveVideoFilter(raw?: string | null): ActiveVideoFilter {
@@ -225,6 +236,8 @@ export function resolveVideoFilter(raw?: string | null): ActiveVideoFilter {
     case 'mono':
     case 'noir':
       return 'bw'
+    case 'flash':
+      return 'flash'
     case 'film':
     case 'dream':
     case 'punch':
@@ -249,6 +262,9 @@ export type FilterOptions = {
   phosphorScheme?: PhosphorScheme
   phosphorMode?: PhosphorMode
   phosphorDensity?: PhosphorDensity
+  // FLASH B&W
+  flashMode?: FlashMode
+  flashGlow?: number
 }
 
 export type FilterSource = HTMLCanvasElement | HTMLVideoElement | ImageBitmap | OffscreenCanvas
@@ -399,7 +415,7 @@ void main() {
 `
 
 // Pass 1: Bright highlight extraction + horizontal 9-tap separable Gaussian blur (sqrt-encoded in RGBA8)
-// uMode: 1=phosphor dot, 2=phosphor crt, 3=phosphor dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor
+// uMode: 1=phosphor dot, 2=phosphor crt, 3=phosphor dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor, 15=flash noir, 16=flash trix, 17=flash strobe
 const BLOOM_H_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -453,6 +469,21 @@ vec3 extractBright(vec2 uv) {
     // VHS: soft tape highlight bleed
     float e = smoothstep(0.50, 1.0, l);
     return c * e;
+  } else if (uMode == 15) {
+    // Flash Noir: punchy cool-silver halation around bright rims, poles & highlights
+    float ml = dot(c, vec3(0.30, 0.56, 0.14));
+    float e = smoothstep(0.30, 0.86, ml);
+    return vec3(pow(e, 1.10) * 1.35);
+  } else if (uMode == 16) {
+    // Flash Tri-X: tight silver-base halation on top ~10% highlights only
+    float ml = dot(c, vec3(0.40, 0.50, 0.10));
+    float e = smoothstep(0.50, 0.96, ml);
+    return vec3(pow(e, 1.35) * 1.10);
+  } else if (uMode == 17) {
+    // Flash Strobe: aggressive Deep Glow extraction for blazing paparazzi halo + streaks
+    float ml = dot(c, vec3(0.28, 0.60, 0.12));
+    float e = smoothstep(0.22, 0.80, ml);
+    return vec3(pow(e, 1.05) * 1.55);
   } else {
     // Monitor LED bleed
     float e = smoothstep(0.30, 0.95, l);
@@ -491,7 +522,36 @@ void main() {
 }
 `
 
-// Pass 3: Optical composite matching real Viryl Studio shaders + studio B&W / Film / Phosphor
+// Temporal echo persistence pass for Flash Strobe shutter-drag ghost trails
+const ECHO_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+
+uniform sampler2D uCurr;
+uniform sampler2D uPrevEcho;
+uniform float uDecay;
+uniform float uReset;
+
+void main() {
+  vec3 curr = texture(uCurr, clamp(vUv, 0.0, 1.0)).rgb;
+  if (uReset > 0.5) {
+    outColor = vec4(curr, 1.0);
+    return;
+  }
+  vec3 prev = texture(uPrevEcho, clamp(vUv, 0.0, 1.0)).rgb;
+  float currL = dot(curr, vec3(0.28, 0.60, 0.12));
+  float prevL = dot(prev, vec3(0.28, 0.60, 0.12));
+  // Bright-weighted persistence so dark backgrounds stay deep black while bright movers ghost cleanly
+  float gate = smoothstep(0.26, 0.72, prevL);
+  vec3 trail = prev * (uDecay * mix(0.28, 1.0, gate));
+  vec3 outCol = max(curr, trail);
+  outCol = mix(outCol, max(curr, prev * uDecay), 0.14 * (1.0 - smoothstep(0.0, 0.30, currL)));
+  outColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+}
+`
+
+// Pass 3: Optical composite matching real Viryl Studio shaders + studio B&W / Film / Phosphor / Flash B&W
 const COMPOSITE_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -499,13 +559,16 @@ out vec4 outColor;
 
 uniform sampler2D uSrc;
 uniform sampler2D uBloom;
+uniform sampler2D uEcho;
 uniform int uMode;          // 1=p.dot, 2=p.crt, 3=p.dither, 4=bw, 5=film, 6=dots, 7=godrays, 8=monitor,
-                            // 9=teal, 10=golden, 11=midnight, 12=matte, 13=digicam, 14=vhs
+                            // 9=teal, 10=golden, 11=midnight, 12=matte, 13=digicam, 14=vhs,
+                            // 15=flash noir, 16=flash trix, 17=flash strobe
 uniform int uSubMode;       // dots: 0=white,1=color | monitor: 0=tinted,1=rgb
 uniform vec2 uResolution;
 uniform float uRefScale;    // height / 1920.0
 uniform float uCellPx;      // pitch/scanline/dither cell size in output px
 uniform float uIntensity;
+uniform float uGlow;        // flash glow/halation amount 0..1
 uniform float uTime;
 uniform vec3 uDark;
 uniform vec3 uMid;
@@ -533,6 +596,78 @@ float hash12(vec2 p) {
 
 float filmNoise(vec2 px, float seed) {
   return hash12(px + vec2(seed * 17.31, seed * 43.17)) - 0.5;
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i);
+  float b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0));
+  float d = hash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Organic swirling directional brush-stroke grain biased near vertical (painterly dry-brush feel)
+float flashBrushTexture(vec2 px, float resY, float timeSec) {
+  float t = floor(timeSec * 12.0);
+  // Normalize stroke scale to frame height so preview & 1080x1920 export show identical brushwork
+  vec2 sp = px * (960.0 / max(resY, 1.0));
+  vec2 flowCoord = sp * 0.015 + vec2(t * 0.11, -t * 0.08);
+  float n1 = valueNoise(flowCoord);
+  float n2 = valueNoise(flowCoord * 2.1 + vec2(17.3, 41.7));
+  float angle = (n1 - 0.5) * 1.65 + (n2 - 0.5) * 0.70;
+  float ca = cos(angle);
+  float sa = sin(angle);
+  vec2 r = vec2(ca * sp.x - sa * sp.y, sa * sp.x + ca * sp.y);
+  // Fine elongated brush strokes + secondary counter-weave for rich oil-paint/dry-brush relief
+  float f1 = valueNoise(vec2(r.x * 0.46, r.y * 0.09) + vec2(t * 1.3, t * 0.7));
+  float f2 = valueNoise(vec2(r.x * 1.05 + 11.4, r.y * 0.22 - 7.1) + vec2(-t * 0.9, t * 1.7));
+  float f3 = valueNoise(vec2(r.x * 0.20 - 5.2, r.y * 0.78 + 19.8) + vec2(t * 0.6, -t * 1.1));
+  float ridge = 1.0 - abs(f1 * 2.0 - 1.0);
+  float fine = (f2 - 0.5) * 0.92 + (f3 - 0.5) * 0.42;
+  return (ridge - 0.52) * 1.15 + fine;
+}
+
+float flashLuma(vec3 lin) {
+  return dot(toSrgb(lin), vec3(0.30, 0.56, 0.14));
+}
+
+float trixLuma(vec3 lin) {
+  // Classic panchromatic Tri-X + Yellow #8 contrast weighting
+  return dot(toSrgb(lin), vec3(0.40, 0.50, 0.10));
+}
+
+// Fast oriented 4-sector Kuwahara oil-paint filter (edge-preserving painterly brushwork)
+float kuwaharaOriented(vec2 uv, vec2 texel, float angle, float radiusPx) {
+  float ca = cos(angle);
+  float sa = sin(angle);
+  // Elongate slightly along tangent direction so brushstrokes flow cleanly along contours & curl field
+  vec2 tx = vec2(ca, sa) * texel * radiusPx * 1.45;
+  vec2 ty = vec2(-sa, ca) * texel * radiusPx * 0.68;
+
+  float s[4];
+  float sq[4];
+  for (int q = 0; q < 4; q++) {
+    vec2 dir = vec2(q == 1 || q == 3 ? 1.0 : -1.0, q >= 2 ? 1.0 : -1.0);
+    float a = flashLuma(toLinear(texture(uSrc, clamp(uv, 0.0, 1.0)).rgb));
+    float b = flashLuma(toLinear(texture(uSrc, clamp(uv + tx * dir.x, 0.0, 1.0)).rgb));
+    float c = flashLuma(toLinear(texture(uSrc, clamp(uv + ty * dir.y, 0.0, 1.0)).rgb));
+    float d = flashLuma(toLinear(texture(uSrc, clamp(uv + tx * dir.x * 0.85 + ty * dir.y * 0.85, 0.0, 1.0)).rgb));
+    float m = (a + b + c + d) * 0.25;
+    s[q] = m;
+    sq[q] = (a * a + b * b + c * c + d * d) * 0.25 - m * m;
+  }
+  float bestMean = s[0];
+  float bestVar = sq[0];
+  for (int q = 1; q < 4; q++) {
+    if (sq[q] < bestVar) {
+      bestVar = sq[q];
+      bestMean = s[q];
+    }
+  }
+  return bestMean;
 }
 
 float luma709(vec3 c) {
@@ -1009,6 +1144,184 @@ void main() {
     float grainMask = 0.18 + 0.82 * (4.0 * Lc * (1.0 - Lc));
     outLin += filmNoise(floor(px / max(uRefScale * 1.0, 0.6)), floor(uTime * 24.0)) * (0.042 * grainMask);
     outLin *= 1.0 - 0.14 * r2;
+  } else if (uMode == 15) {
+    // -----------------------------------------------------------------
+    // Flash Noir (reference replica: oriented Kuwahara oil-paint +
+    //             swirling flow-field brushwork + shutter-drag trail +
+    //             velvety cool charcoal & Deep Glow silver halation)
+    // -----------------------------------------------------------------
+    vec2 tx = vec2(1.0) / max(uResolution, vec2(1.0));
+    float kScale = max(uResolution.y / 960.0, 0.45);
+    float gAmt = clamp(uGlow, 0.0, 1.0);
+
+    // 1. Local image gradient for true edge-aligned painterly flow
+    float lL = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(tx.x * 1.5, 0.0), 0.0, 1.0)).rgb));
+    float lR = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(tx.x * 1.5, 0.0), 0.0, 1.0)).rgb));
+    float lD = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(0.0, tx.y * 1.5), 0.0, 1.0)).rgb));
+    float lU = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(0.0, tx.y * 1.5), 0.0, 1.0)).rgb));
+    vec2 grad = vec2(lR - lL, lU - lD);
+    float edgeMag = length(grad);
+    float edgeAngle = atan(grad.x, -grad.y); // tangent along edge
+
+    // Organic vertical-biased curl angle for flat shadows/backgrounds (matches gx/gy ~ 1.45)
+    vec2 flowSp = px * (960.0 / max(uResolution.y, 1.0)) * 0.015 + vec2(floor(uTime * 12.0) * 0.08, 0.0);
+    float curlAngle = (valueNoise(flowSp) - 0.5) * 1.55 + (valueNoise(flowSp * 2.1 + 17.3) - 0.5) * 0.65;
+    float edgeW = smoothstep(0.04, 0.22, edgeMag);
+    float brushAngle = mix(curlAngle, edgeAngle, edgeW * 0.72);
+
+    // 2. Real oriented Kuwahara oil-paint stylization (flattens texture into silky painted planes, crisp edges)
+    float lPaint = kuwaharaOriented(vUv, tx, brushAngle, 2.35 * kScale);
+    float l0 = flashLuma(orig);
+    float lStylized = mix(l0, lPaint, 0.74 * clamp(uIntensity, 0.0, 1.0));
+
+    // 3. Kinetic horizontal shutter-drag highlight trail + crisp edge bite
+    float dx = 0.0032;
+    float lM1 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 0.9, 0.0), 0.0, 1.0)).rgb));
+    float lP1 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 0.9, 0.0), 0.0, 1.0)).rgb));
+    float lM2 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 2.0, 0.0), 0.0, 1.0)).rgb));
+    float lP2 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 2.0, 0.0), 0.0, 1.0)).rgb));
+    float lM3 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 3.4, 0.0), 0.0, 1.0)).rgb));
+    float lP3 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 3.4, 0.0), 0.0, 1.0)).rgb));
+    float lDrag = lStylized * 0.30 + (lM1 + lP1) * 0.18 + (lM2 + lP2) * 0.11 + (lM3 + lP3) * 0.06;
+    float lPeak = max(lStylized, max(max(lM1, lP1) * 0.90, max(lM2, lP2) * 0.74));
+    float lBase = mix(lStylized, lDrag, 0.48);
+    float lSharp = clamp(lBase + (l0 - lDrag) * 0.34, 0.0, 1.0);
+    float lMix = mix(lSharp, lPeak, smoothstep(0.50, 0.92, lPeak) * 0.54);
+
+    // 4. Steep flash S-curve: sinks mid-darks into deep velvety charcoal, blasts whites luminous
+    float curved = smoothstep(0.18, 0.83, lMix);
+    curved = pow(clamp(curved, 0.0, 1.0), 1.58);
+    curved = clamp(mix(curved, curved * curved * (3.0 - 2.0 * curved), 0.65), 0.0, 1.0);
+
+    vec3 shadowTone = vec3(0.0056, 0.0055, 0.0068);
+    vec3 highlightTone = vec3(0.950, 0.946, 0.968);
+    vec3 monoSrgb = toSrgb(mix(shadowTone, highlightTone, curved));
+
+    // 5. Tactile painterly dry-brush relief + clumpy shadow-weighted silver grain
+    float brush = flashBrushTexture(px, uResolution.y, uTime);
+    float fineGrain = filmNoise(floor(px * (1080.0 / max(uResolution.y, 1.0))), floor(uTime * 18.0));
+    float brushMask = mix(1.0, 0.16, smoothstep(0.48, 0.94, curved));
+    float grainMask = mix(0.82, 0.22, smoothstep(0.58, 0.95, curved));
+    monoSrgb += brush * (0.072 * brushMask) + fineGrain * (0.036 * grainMask);
+    monoSrgb += vec3(-0.0025, -0.002, 0.0055) * (1.0 - smoothstep(0.0, 0.58, curved));
+    vec3 baseLin = fromSrgb(clamp(monoSrgb, 0.0, 1.0));
+
+    // 6. Dual-layer Deep Glow silver halation scaled by Glow slider
+    float bWide = bloomL;
+    float bTight = pow(max(bloomL, 0.0), 0.58);
+    float glowAmt = mix(0.0, 1.35, gAmt);
+    vec3 glow = vec3(0.96, 0.97, 1.02) * clamp((bWide * 0.42 + bTight * 0.13) * glowAmt, 0.0, 0.88);
+    outLin = 1.0 - (1.0 - clamp(baseLin, 0.0, 1.0)) * (1.0 - glow);
+    outLin *= 1.0 - 0.20 * smoothstep(0.03, 0.50, r2);
+  } else if (uMode == 16) {
+    // -----------------------------------------------------------------
+    // Flash Tri-X (pushed Kodak Tri-X 400 / Acros+Ye silver-gelatin:
+    //              panchromatic mix, Rodinal micro-contrast acutance,
+    //              creamy shoulder, coarse clumpy shadow-weighted grain
+    //              & tight silver-base halation)
+    // -----------------------------------------------------------------
+    vec2 tx = vec2(1.0) / max(uResolution, vec2(1.0));
+    float gAmt = clamp(uGlow, 0.0, 1.0);
+    float l0 = trixLuma(orig);
+    // Rodinal high-acutance edge bite (local 4-neighbor unsharp mask)
+    float lNb = (
+      trixLuma(toLinear(texture(uSrc, clamp(vUv + vec2(tx.x * 1.4, 0.0), 0.0, 1.0)).rgb)) +
+      trixLuma(toLinear(texture(uSrc, clamp(vUv - vec2(tx.x * 1.4, 0.0), 0.0, 1.0)).rgb)) +
+      trixLuma(toLinear(texture(uSrc, clamp(vUv + vec2(0.0, tx.y * 1.4), 0.0, 1.0)).rgb)) +
+      trixLuma(toLinear(texture(uSrc, clamp(vUv - vec2(0.0, tx.y * 1.4), 0.0, 1.0)).rgb))
+    ) * 0.25;
+    float lAcu = clamp(l0 + (l0 - lNb) * 0.68, 0.0, 1.0);
+
+    // Pushed +2 stop characteristic curve with creamy silver-gelatin highlight roll-off
+    float pivoted = pow(max(lAcu, 0.0) / 0.34, 1.45) * 0.34;
+    float rolled = pivoted / (1.0 + pivoted * 0.26) * 1.18;
+    float lc = clamp(mix(rolled, smoothstep(0.08, 0.90, lAcu), 0.34), 0.0, 1.0);
+
+    // Selenium darkroom split-tone: rich cool obsidian shadows -> warm archival paper whites
+    vec3 shadowTone = vec3(0.0040, 0.0041, 0.0052);
+    vec3 highlightTone = vec3(0.910, 0.896, 0.858);
+    vec3 monoSrgb = toSrgb(mix(shadowTone, highlightTone, lc));
+
+    // Authentic two-scale clumpy silver halide grain concentrated in shadows & midtones
+    float normY = 1080.0 / max(uResolution.y, 1.0);
+    float t24 = floor(uTime * 24.0);
+    float crystal = filmNoise(floor(px * normY), t24);
+    float clump = valueNoise(px * normY * 0.42 + vec2(t24 * 13.7, t24 * 29.3)) - 0.5;
+    float shadowWeight = 0.28 + 0.72 * pow(1.0 - lc, 1.05);
+    monoSrgb += (crystal * 0.068 + clump * 0.056) * shadowWeight;
+    vec3 baseLin = fromSrgb(clamp(monoSrgb, 0.0, 1.0));
+
+    // Tight silver-base halation kissing top ~10% highlights
+    float bTight = pow(max(bloomL, 0.0), 0.82);
+    vec3 glow = vec3(0.98, 0.96, 0.92) * clamp((bloomL * 0.30 + bTight * 0.08) * mix(0.0, 1.25, gAmt), 0.0, 0.60);
+    outLin = 1.0 - (1.0 - clamp(baseLin, 0.0, 1.0)) * (1.0 - glow);
+    outLin *= 1.0 - 0.18 * smoothstep(0.06, 0.55, r2);
+  } else if (uMode == 17) {
+    // -----------------------------------------------------------------
+    // Flash Strobe (high-energy music video paparazzi / Shutterdrag:
+    //               real temporal echo trail, horizontal anamorphic
+    //               light streaks, intense Deep Glow & silver fringe)
+    // -----------------------------------------------------------------
+    float gAmt = clamp(uGlow, 0.0, 1.0);
+    vec3 echoLin = toLinear(texture(uEcho, clamp(vUv, 0.0, 1.0)).rgb);
+    float lCurr = flashLuma(orig);
+    float lEcho = flashLuma(echoLin);
+    // Blend temporal echo strongly on bright moving silhouettes while keeping darks pure
+    float lSrc = max(lCurr, lEcho * 0.92);
+
+    // Aggressive spatial shutter-drag highlight ghost trail
+    float dx = 0.0052;
+    float lM1 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 1.0, 0.0), 0.0, 1.0)).rgb));
+    float lP1 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 1.0, 0.0), 0.0, 1.0)).rgb));
+    float lM2 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 2.2, 0.0), 0.0, 1.0)).rgb));
+    float lP2 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 2.2, 0.0), 0.0, 1.0)).rgb));
+    float lM3 = flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(dx * 3.6, 0.0), 0.0, 1.0)).rgb));
+    float lP3 = flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(dx * 3.6, 0.0), 0.0, 1.0)).rgb));
+    float lTrail = max(lSrc, max(max(lM1, lP1) * 0.86, max(max(lM2, lP2) * 0.68, max(lM3, lP3) * 0.48)));
+    float lMix = mix(lSrc, lTrail, smoothstep(0.42, 0.88, lTrail) * 0.65);
+
+    // Razor-sharp paparazzi contrast curve
+    float curved = smoothstep(0.16, 0.78, lMix);
+    curved = pow(clamp(curved, 0.0, 1.0), 1.48);
+    curved = clamp(mix(curved, curved * curved * (3.0 - 2.0 * curved), 0.58), 0.0, 1.0);
+
+    // Subtle cool chromatic prism fringe strictly on high-contrast blazing edges (zero shadow tint)
+    float fr = 0.0022 * smoothstep(0.58, 0.95, curved);
+    float rawR = smoothstep(0.16, 0.78, flashLuma(toLinear(texture(uSrc, clamp(vUv + vec2(fr, 0.0), 0.0, 1.0)).rgb)));
+    float rawB = smoothstep(0.16, 0.78, flashLuma(toLinear(texture(uSrc, clamp(vUv - vec2(fr, 0.0), 0.0, 1.0)).rgb)));
+    float frR = pow(clamp(rawR, 0.0, 1.0), 1.48);
+    float frB = pow(clamp(rawB, 0.0, 1.0), 1.48);
+    frR = clamp(mix(frR, frR * frR * (3.0 - 2.0 * frR), 0.58), 0.0, 1.0);
+    frB = clamp(mix(frB, frB * frB * (3.0 - 2.0 * frB), 0.58), 0.0, 1.0);
+    float edgeGate = smoothstep(0.55, 0.92, curved) * clamp(abs(frR - frB) * 3.0, 0.0, 1.0);
+    vec3 monoSrgb = toSrgb(mix(vec3(0.0038, 0.0040, 0.0054), vec3(0.96, 0.965, 0.99), curved));
+    monoSrgb.r = mix(monoSrgb.r, toSrgb(mix(vec3(0.0038), vec3(0.96), frR)).r, 0.28 * edgeGate);
+    monoSrgb.b = mix(monoSrgb.b, toSrgb(mix(vec3(0.0054), vec3(0.99), frB)).b, 0.36 * edgeGate);
+
+    // Fine kinetic film grit
+    float normY = 1080.0 / max(uResolution.y, 1.0);
+    monoSrgb += filmNoise(floor(px * normY), floor(uTime * 24.0)) * (0.032 * mix(0.85, 0.20, curved));
+    vec3 baseLin = fromSrgb(clamp(monoSrgb, 0.0, 1.0));
+
+    // Silky 8-tap horizontal anamorphic light-streak flare from bloom texture (zero banding)
+    vec3 streak = vec3(0.0);
+    float stW = 0.0;
+    for (int i = 1; i <= 8; i++) {
+      float t = float(i) / 8.0;
+      float off = t * 0.072;
+      float w = exp(-t * t * 2.4);
+      vec3 sL = texture(uBloom, clamp(vUv - vec2(off, 0.0), 0.0, 1.0)).rgb;
+      vec3 sR = texture(uBloom, clamp(vUv + vec2(off, 0.0), 0.0, 1.0)).rgb;
+      streak += (sL * sL + sR * sR) * w;
+      stW += 2.0 * w;
+    }
+    streak /= max(stW, 0.001);
+    float bWide = bloomL;
+    float bTight = pow(max(bloomL, 0.0), 0.54);
+    float glowAmt = mix(0.0, 1.42, gAmt);
+    vec3 deepGlow = vec3(0.94, 0.97, 1.03) * ((bWide * 0.44 + bTight * 0.14 + luma709(streak) * 0.32) * glowAmt);
+    outLin = 1.0 - (1.0 - clamp(baseLin, 0.0, 1.0)) * (1.0 - clamp(deepGlow, 0.0, 0.90));
+    outLin *= 1.0 - 0.22 * smoothstep(0.03, 0.48, r2);
   } else {
     // -----------------------------------------------------------------
     // Film (exact sRGB cinema teal/cyan grade fitted to matched pair:
@@ -1145,7 +1458,7 @@ function createFbo(gl: WebGL2RenderingContext, tex: WebGLTexture): WebGLFramebuf
   return fbo
 }
 
-function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode): number {
+function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode, flashMode: FlashMode = DEFAULT_FLASH_MODE): number {
   switch (filter) {
     case 'dots':
       return 6
@@ -1155,6 +1468,8 @@ function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode): number 
       return 8
     case 'bw':
       return 4
+    case 'flash':
+      return flashMode === 'trix' ? 16 : flashMode === 'strobe' ? 17 : 15
     case 'film':
       return 5
     case 'phosphor':
@@ -1180,6 +1495,7 @@ function modeInt(filter: ActiveVideoFilter, phosphorMode: PhosphorMode): number 
 const NO_BLOOM = new Set<ActiveVideoFilter>(['dots', 'teal', 'matte'])
 
 const BLOOM_RADIUS: Partial<Record<ActiveVideoFilter, number>> = {
+  flash: 0.0092,
   godrays: 0.0085,
   golden: 0.0075,
   digicam: 0.0065,
@@ -1316,7 +1632,7 @@ function makeCanvas2DFallback() {
     width: number,
     height: number,
     filter: ActiveVideoFilter,
-    opts: Required<Pick<FilterOptions, 'intensity' | 'dotsSize' | 'dotsColorMode' | 'monitorScheme' | 'phosphorScheme' | 'phosphorMode' | 'phosphorDensity'>>,
+    opts: Required<Pick<FilterOptions, 'intensity' | 'dotsSize' | 'dotsColorMode' | 'monitorScheme' | 'phosphorScheme' | 'phosphorMode' | 'phosphorDensity' | 'flashMode' | 'flashGlow'>>,
     timeSec: number,
   ) {
     const k = Math.max(0, Math.min(1, opts.intensity))
@@ -1535,6 +1851,48 @@ function makeCanvas2DFallback() {
         d[i] = d[i] + (clamp01(tr) * 255 - d[i]) * k
         d[i + 1] = d[i + 1] + (clamp01(tg) * 255 - d[i + 1]) * k
         d[i + 2] = d[i + 2] + (clamp01(tb) * 255 - d[i + 2]) * k
+      } else if (filter === 'flash') {
+        // Canvas2D mirror for Flash B&W modes (Noir / Tri-X / Strobe)
+        const fm = opts.flashMode
+        const l = fm === 'trix'
+          ? 0.40 * r + 0.50 * g + 0.10 * b
+          : 0.30 * r + 0.56 * g + 0.14 * b
+        let lc: number
+        if (fm === 'trix') {
+          const piv = (Math.max(l, 0) / 0.34) ** 1.45 * 0.34
+          const rol = (piv / (1 + piv * 0.26)) * 1.18
+          lc = c01(mix(rol, ss(0.08, 0.90, l), 0.34))
+        } else {
+          lc = ss(fm === 'strobe' ? 0.16 : 0.18, fm === 'strobe' ? 0.78 : 0.83, l)
+          lc = lc ** (fm === 'strobe' ? 1.48 : 1.58)
+          lc = c01(mix(lc, lc * lc * (3 - 2 * lc), fm === 'strobe' ? 0.58 : 0.65))
+        }
+        const pxIdx = i >> 2
+        const normY = 960 / Math.max(height, 1)
+        const pxX = (pxIdx % width) * normY
+        const pxY = ((pxIdx / width) | 0) * normY
+        const mask = mix(1.0, 0.16, ss(0.48, 0.94, lc))
+        let base: number
+        if (fm === 'trix') {
+          const gr = n * 0.068 * (0.28 + 0.72 * (1 - lc) ** 1.05)
+          base = 0.058 + (0.956 - 0.058) * lc + gr
+          d[i] = d[i] + (c01(base) * 255 - d[i]) * k
+          d[i + 1] = d[i + 1] + (c01(base - 0.005 * lc) * 255 - d[i + 1]) * k
+          d[i + 2] = d[i + 2] + (c01(base + 0.006 * (1 - lc) - 0.018 * lc) * 255 - d[i + 2]) * k
+        } else {
+          const streak = fm === 'noir'
+            ? (Math.sin(pxX * 0.46 + Math.sin(pxY * 0.055 + seed * 0.2) * 3.4) * 0.5 +
+                Math.sin(pxX * 1.05 - pxY * 0.08 + seed * 0.7) * 0.5) * 0.036
+            : 0
+          const gr = (streak + n * 0.036) * mask
+          base = (fm === 'strobe' ? 0.056 : 0.071) + (0.98 - (fm === 'strobe' ? 0.056 : 0.071)) * lc + gr
+          const tr = c01(base - 0.0025 * (1 - lc)) * 255
+          const tg = c01(base - 0.002 * (1 - lc)) * 255
+          const tb = c01(base + 0.0055 * (1 - lc)) * 255
+          d[i] = d[i] + (tr - d[i]) * k
+          d[i + 1] = d[i + 1] + (tg - d[i + 1]) * k
+          d[i + 2] = d[i + 2] + (tb - d[i + 2]) * k
+        }
       } else if (filter === 'bw') {
         const l = 0.26 * r + 0.62 * g + 0.12 * b
         const lc = Math.max(0, Math.min(1, (l * 1.2) / (l + 0.35)))
@@ -1613,9 +1971,10 @@ function makeCanvas2DFallback() {
     }
     workCtx.putImageData(img, 0, 0)
     targetCtx.drawImage(work, 0, 0, width, height)
-    if (filter === 'film') {
-      const bw = Math.max(16, Math.round(width / 10))
-      const bh = Math.max(16, Math.round(height / 10))
+    if (filter === 'film' || filter === 'flash') {
+      const isFlash = filter === 'flash'
+      const bw = Math.max(16, Math.round(width / (isFlash ? 8 : 10)))
+      const bh = Math.max(16, Math.round(height / (isFlash ? 8 : 10)))
       if (glow.width !== bw || glow.height !== bh) {
         glow.width = bw
         glow.height = bh
@@ -1623,9 +1982,21 @@ function makeCanvas2DFallback() {
       glowCtx.drawImage(work, 0, 0, bw, bh)
       targetCtx.save()
       targetCtx.globalCompositeOperation = 'screen'
-      targetCtx.globalAlpha = 0.05 * k
-      targetCtx.filter = 'blur(14px) brightness(1.04)'
-      targetCtx.drawImage(glow, 0, 0, width, height)
+      if (isFlash) {
+        const gAmt = Math.max(0, Math.min(1, opts.flashGlow))
+        const shift = Math.max(2, Math.round(width * (opts.flashMode === 'strobe' ? 0.006 : 0.003)))
+        targetCtx.globalAlpha = (opts.flashMode === 'strobe' ? 0.24 : 0.14) * k * (0.4 + 0.6 * gAmt)
+        targetCtx.filter = 'blur(2px) brightness(1.08)'
+        targetCtx.drawImage(work, -shift, 0, width, height)
+        targetCtx.drawImage(work, shift, 0, width, height)
+        targetCtx.globalAlpha = (opts.flashMode === 'trix' ? 0.18 : opts.flashMode === 'strobe' ? 0.48 : 0.34) * k * gAmt
+        targetCtx.filter = `blur(${opts.flashMode === 'trix' ? 14 : 22}px) brightness(1.22)`
+        targetCtx.drawImage(glow, 0, 0, width, height)
+      } else {
+        targetCtx.globalAlpha = 0.05 * k
+        targetCtx.filter = 'blur(14px) brightness(1.04)'
+        targetCtx.drawImage(glow, 0, 0, width, height)
+      }
       targetCtx.restore()
     }
   }
@@ -1646,19 +2017,30 @@ export function createFilterProcessor(): FilterProcessor {
     vao: WebGLVertexArrayObject
     bloomHProg: WebGLProgram
     bloomVProg: WebGLProgram
+    echoProg: WebGLProgram
     compProg: WebGLProgram
     srcTex: WebGLTexture
     bloomATex: WebGLTexture
     bloomBTex: WebGLTexture
+    echoATex: WebGLTexture
+    echoBTex: WebGLTexture
     bloomAFbo: WebGLFramebuffer
     bloomBFbo: WebGLFramebuffer
+    echoAFbo: WebGLFramebuffer
+    echoBFbo: WebGLFramebuffer
     uBloomH: Record<string, WebGLUniformLocation | null>
     uBloomV: Record<string, WebGLUniformLocation | null>
+    uEcho: Record<string, WebGLUniformLocation | null>
     uComp: Record<string, WebGLUniformLocation | null>
     curW: number
     curH: number
     curBW: number
     curBH: number
+    curEW: number
+    curEH: number
+    echoRead: 0 | 1
+    echoActive: boolean
+    lastEchoTime: number
   }
 
   let state: GlState | null = null
@@ -1671,10 +2053,15 @@ export function createFilterProcessor(): FilterProcessor {
     gl.deleteTexture(state.srcTex)
     gl.deleteTexture(state.bloomATex)
     gl.deleteTexture(state.bloomBTex)
+    gl.deleteTexture(state.echoATex)
+    gl.deleteTexture(state.echoBTex)
     gl.deleteFramebuffer(state.bloomAFbo)
     gl.deleteFramebuffer(state.bloomBFbo)
+    gl.deleteFramebuffer(state.echoAFbo)
+    gl.deleteFramebuffer(state.echoBFbo)
     gl.deleteProgram(state.bloomHProg)
     gl.deleteProgram(state.bloomVProg)
+    gl.deleteProgram(state.echoProg)
     gl.deleteProgram(state.compProg)
     gl.deleteVertexArray(state.vao)
     state = null
@@ -1684,12 +2071,17 @@ export function createFilterProcessor(): FilterProcessor {
     const vao = ctx.createVertexArray()!
     const bloomHProg = createProgram(ctx, VERT_SRC, BLOOM_H_FRAG)
     const bloomVProg = createProgram(ctx, VERT_SRC, BLOOM_V_FRAG)
+    const echoProg = createProgram(ctx, VERT_SRC, ECHO_FRAG)
     const compProg = createProgram(ctx, VERT_SRC, COMPOSITE_FRAG)
     const srcTex = createTexture(ctx, 1, 1)
     const bloomATex = createTexture(ctx, 1, 1)
     const bloomBTex = createTexture(ctx, 1, 1)
+    const echoATex = createTexture(ctx, 1, 1)
+    const echoBTex = createTexture(ctx, 1, 1)
     const bloomAFbo = createFbo(ctx, bloomATex)
     const bloomBFbo = createFbo(ctx, bloomBTex)
+    const echoAFbo = createFbo(ctx, echoATex)
+    const echoBFbo = createFbo(ctx, echoBTex)
 
     const loc = (prog: WebGLProgram, names: string[]) =>
       Object.fromEntries(names.map((n) => [n, ctx.getUniformLocation(prog, n)]))
@@ -1698,23 +2090,31 @@ export function createFilterProcessor(): FilterProcessor {
       vao,
       bloomHProg,
       bloomVProg,
+      echoProg,
       compProg,
       srcTex,
       bloomATex,
       bloomBTex,
+      echoATex,
+      echoBTex,
       bloomAFbo,
       bloomBFbo,
+      echoAFbo,
+      echoBFbo,
       uBloomH: loc(bloomHProg, ['uSrc', 'uMode', 'uStep']),
       uBloomV: loc(bloomVProg, ['uBloomH', 'uStep']),
+      uEcho: loc(echoProg, ['uCurr', 'uPrevEcho', 'uDecay', 'uReset']),
       uComp: loc(compProg, [
         'uSrc',
         'uBloom',
+        'uEcho',
         'uMode',
         'uSubMode',
         'uResolution',
         'uRefScale',
         'uCellPx',
         'uIntensity',
+        'uGlow',
         'uTime',
         'uDark',
         'uMid',
@@ -1725,6 +2125,11 @@ export function createFilterProcessor(): FilterProcessor {
       curH: 0,
       curBW: 0,
       curBH: 0,
+      curEW: 0,
+      curEH: 0,
+      echoRead: 0,
+      echoActive: false,
+      lastEchoTime: -1,
     }
   }
 
@@ -1765,20 +2170,30 @@ export function createFilterProcessor(): FilterProcessor {
     state = null
   }
 
-  function ensureSize(ctx: WebGL2RenderingContext, s: GlState, width: number, height: number) {
+  function ensureSize(ctx: WebGL2RenderingContext, s: GlState, width: number, height: number): boolean {
     const bw = Math.max(1, Math.ceil(width / 4))
     const bh = Math.max(1, Math.ceil(height / 4))
-    if (s.curW === width && s.curH === height && s.curBW === bw && s.curBH === bh) return
+    const ew = Math.max(1, Math.ceil(width / 2))
+    const eh = Math.max(1, Math.ceil(height / 2))
+    if (s.curW === width && s.curH === height && s.curBW === bw && s.curBH === bh && s.curEW === ew && s.curEH === eh) return false
     glCanvas.width = width
     glCanvas.height = height
     ctx.bindTexture(ctx.TEXTURE_2D, s.bloomATex)
     ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, bw, bh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
     ctx.bindTexture(ctx.TEXTURE_2D, s.bloomBTex)
     ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, bw, bh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
+    ctx.bindTexture(ctx.TEXTURE_2D, s.echoATex)
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ew, eh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
+    ctx.bindTexture(ctx.TEXTURE_2D, s.echoBTex)
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ew, eh, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null)
     s.curW = width
     s.curH = height
     s.curBW = bw
     s.curBH = bh
+    s.curEW = ew
+    s.curEH = eh
+    s.echoActive = false
+    return true
   }
 
   return {
@@ -1797,9 +2212,12 @@ export function createFilterProcessor(): FilterProcessor {
         phosphorScheme: opts.phosphorScheme ?? 'green',
         phosphorMode: opts.phosphorMode ?? 'dot',
         phosphorDensity: opts.phosphorDensity ?? 'med',
+        flashMode: opts.flashMode ?? DEFAULT_FLASH_MODE,
+        flashGlow: Math.max(0, Math.min(1, opts.flashGlow ?? DEFAULT_FLASH_GLOW)),
       }
 
       if (filter === 'none' || resolved.intensity <= 0.001) {
+        if (state) state.echoActive = false
         targetCtx.drawImage(source, 0, 0, width, height)
         return
       }
@@ -1810,8 +2228,8 @@ export function createFilterProcessor(): FilterProcessor {
       }
 
       try {
-        ensureSize(gl, state, width, height)
-        const mode = modeInt(filter, resolved.phosphorMode)
+        const resized = ensureSize(gl, state, width, height)
+        const mode = modeInt(filter, resolved.phosphorMode, resolved.flashMode)
         const refScale = height / 1920
         const aspect = width / height
 
@@ -1827,7 +2245,13 @@ export function createFilterProcessor(): FilterProcessor {
               ? resolved.phosphorMode === 'dither'
                 ? 0.0032
                 : 0.0046
-              : BLOOM_RADIUS[filter] ?? 0.0036
+              : filter === 'flash'
+                ? resolved.flashMode === 'trix'
+                  ? 0.0048
+                  : resolved.flashMode === 'strobe'
+                    ? 0.0115
+                    : 0.0096
+                : BLOOM_RADIUS[filter] ?? 0.0036
           const stepX = radiusV / Math.max(aspect, 0.01)
           const stepY = radiusV
 
@@ -1849,6 +2273,38 @@ export function createFilterProcessor(): FilterProcessor {
           gl.drawArrays(gl.TRIANGLES, 0, 3)
         }
 
+        // Optional temporal ping-pong echo pass for Flash Strobe motion trails
+        let activeEchoTex: WebGLTexture = state.srcTex
+        if (filter === 'flash' && resolved.flashMode === 'strobe') {
+          const dt = timeSec - state.lastEchoTime
+          const needsReset = resized || !state.echoActive || dt < -0.001 || dt > 0.12
+          const pausedFrame = !needsReset && Math.abs(dt) < 0.001
+          if (!pausedFrame) {
+            const readIdx = state.echoRead
+            const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0
+            const prevTex = readIdx === 0 ? state.echoATex : state.echoBTex
+            const targetFbo = writeIdx === 0 ? state.echoAFbo : state.echoBFbo
+            gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo)
+            gl.viewport(0, 0, state.curEW, state.curEH)
+            gl.useProgram(state.echoProg)
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, state.srcTex)
+            gl.uniform1i(state.uEcho.uCurr, 0)
+            gl.activeTexture(gl.TEXTURE1)
+            gl.bindTexture(gl.TEXTURE_2D, prevTex)
+            gl.uniform1i(state.uEcho.uPrevEcho, 1)
+            gl.uniform1f(state.uEcho.uDecay, 0.72)
+            gl.uniform1f(state.uEcho.uReset, needsReset ? 1.0 : 0.0)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+            state.echoRead = writeIdx
+            state.echoActive = true
+            state.lastEchoTime = timeSec
+          }
+          activeEchoTex = state.echoRead === 0 ? state.echoATex : state.echoBTex
+        } else {
+          state.echoActive = false
+        }
+
         // Pass 3: Optical composite to default framebuffer
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, width, height)
@@ -1859,6 +2315,9 @@ export function createFilterProcessor(): FilterProcessor {
         gl.activeTexture(gl.TEXTURE1)
         gl.bindTexture(gl.TEXTURE_2D, state.bloomBTex)
         gl.uniform1i(state.uComp.uBloom, 1)
+        gl.activeTexture(gl.TEXTURE2)
+        gl.bindTexture(gl.TEXTURE_2D, activeEchoTex)
+        gl.uniform1i(state.uComp.uEcho, 2)
 
         let cellPx = 12 * refScale
         let subMode = 0
@@ -1899,6 +2358,7 @@ export function createFilterProcessor(): FilterProcessor {
         gl.uniform1f(state.uComp.uRefScale, refScale)
         gl.uniform1f(state.uComp.uCellPx, cellPx)
         gl.uniform1f(state.uComp.uIntensity, resolved.intensity)
+        gl.uniform1f(state.uComp.uGlow, resolved.flashGlow)
         gl.uniform1f(state.uComp.uTime, timeSec)
         gl.uniform3f(state.uComp.uDark, dark[0], dark[1], dark[2])
         gl.uniform3f(state.uComp.uMid, mid[0], mid[1], mid[2])

@@ -7,7 +7,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from fastapi import APIRouter, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -22,7 +22,54 @@ import config
 import lyrics
 import renders
 import store
-from style import SONG_FIELDS, Style, as_template, complete
+from style import SONG_FIELDS, CaptionStyle, Style, as_template, complete
+
+VALID_LOOKS = set(get_args(CaptionStyle))
+MAX_TRIM_SNAPSHOTS = 25
+
+
+def _trim_key(start: float, end: float) -> str:
+    return f"{start:.1f}-{end:.1f}"
+
+
+def _touch_snapshot(project: dict, key: str, updates: dict) -> None:
+    """Merge updates into a timeframe snapshot and mark it most recently used."""
+    raw = project.get("trim_snapshots")
+    snapshots: dict = dict(raw) if isinstance(raw, dict) else {}
+    entry = dict(snapshots.pop(key, None) or {})
+    entry.update(updates)
+    snapshots[key] = entry
+    while len(snapshots) > MAX_TRIM_SNAPSHOTS:
+        oldest = next(iter(snapshots))
+        del snapshots[oldest]
+    project["trim_snapshots"] = snapshots
+
+
+def _snapshot_lyrics(project: dict, data: dict | None) -> None:
+    if data and data.get("trim_start") is not None and data.get("trim_end") is not None:
+        _touch_snapshot(project, _trim_key(data["trim_start"], data["trim_end"]), {"lyrics": data})
+
+
+def _snapshot_variations(
+    project: dict,
+    start: float | None,
+    end: float | None,
+    variations: list[dict],
+    active: int,
+) -> None:
+    if start is not None and end is not None and variations:
+        _touch_snapshot(
+            project,
+            _trim_key(start, end),
+            {"variations": variations, "active_variation": active},
+        )
+
+
+def _complete_project(project: dict | None) -> dict:
+    if project is None:
+        raise HTTPException(404, "Project not found.")
+    project["style"] = complete(project.get("style", {}))
+    return project
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
 
@@ -142,11 +189,7 @@ def upload_audio(file: UploadFile) -> dict:
 
 
 def require_project(project_id: str) -> dict:
-    project = store.get_project(project_id)
-    if project is None:
-        raise HTTPException(404, "Project not found.")
-    project["style"] = complete(project.get("style", {}))
-    return project
+    return _complete_project(store.get_project(project_id))
 
 
 @api.get("/projects")
@@ -166,8 +209,8 @@ class Name(BaseModel):
 
 @api.put("/projects/{project_id}/name")
 def rename_project(project_id: str, body: Name) -> dict:
-    require_project(project_id)
-    store.update_project(project_id, {"name": body.name})
+    if store.update_project(project_id, {"name": body.name}) is None:
+        raise HTTPException(404, "Project not found.")
     return {"id": project_id, "name": body.name}
 
 
@@ -203,9 +246,46 @@ def set_trim(project_id: str, trim: Trim) -> dict:
     duration = require_project(project_id)["duration_sec"]
     if not 0 <= trim.start < trim.end <= duration:
         raise HTTPException(422, "The trim must sit inside the song.")
-    return store.update_project(
-        project_id, {"trim_start": trim.start, "trim_end": trim.end}
-    )
+    new_key = _trim_key(trim.start, trim.end)
+
+    def apply(project: dict) -> None:
+        old_start, old_end = project.get("trim_start"), project.get("trim_end")
+        old_key = (
+            _trim_key(old_start, old_end)
+            if old_start is not None and old_end is not None
+            else None
+        )
+        if old_key is not None and old_key != new_key:
+            _snapshot_lyrics(project, project.get("lyrics"))
+            old_variations = project.get("variations")
+            if isinstance(old_variations, list) and old_variations:
+                old_active = min(
+                    int(project.get("active_variation") or 0),
+                    max(0, len(old_variations) - 1),
+                )
+                _snapshot_variations(project, old_start, old_end, old_variations, old_active)
+
+        project["trim_start"] = trim.start
+        project["trim_end"] = trim.end
+
+        if old_key != new_key:
+            raw_snaps = project.get("trim_snapshots")
+            snap = raw_snaps.get(new_key) if isinstance(raw_snaps, dict) else None
+            if isinstance(snap, dict):
+                # Restore saved state for this timeframe without wiping work when absent.
+                if snap.get("lyrics") is not None:
+                    project["lyrics"] = snap["lyrics"]
+                if isinstance(snap.get("variations"), list) and snap["variations"]:
+                    restored_vars = snap["variations"]
+                    restored_active = min(
+                        max(0, int(snap.get("active_variation") or 0)),
+                        max(0, len(restored_vars) - 1),
+                    )
+                    project["variations"] = restored_vars
+                    project["active_variation"] = restored_active
+                _touch_snapshot(project, new_key, {})
+
+    return _complete_project(store.mutate_project(project_id, apply))
 
 
 class Tempo(BaseModel):
@@ -215,34 +295,42 @@ class Tempo(BaseModel):
 @api.put("/projects/{project_id}/tempo")
 def set_tempo(project_id: str, tempo: Tempo) -> dict:
     detected = require_project(project_id)["detected"]
-    return store.update_project(project_id, analysis.scale_tempo(detected, tempo.factor))
+    return _complete_project(
+        store.update_project(project_id, analysis.scale_tempo(detected, tempo.factor))
+    )
 
 
 
 @api.put("/projects/{project_id}/style")
 def set_style(project_id: str, style: Style) -> dict:
-    require_project(project_id)
-    return store.update_project(project_id, {"style": style.model_dump()})["style"]
+    updated = store.update_project(project_id, {"style": style.model_dump()})
+    if updated is None:
+        raise HTTPException(404, "Project not found.")
+    return updated["style"]
 
 
 @api.post("/projects/{project_id}/cover")
 def upload_cover(project_id: str, file: UploadFile) -> dict:
     """Stored as a plain JPEG, which also drops any location data in the photo."""
-    require_project(project_id)
+    old_cover = require_project(project_id).get("cover")
     name = f"{project_id}-{uuid.uuid4().hex[:6]}.jpg"
+    target = config.COVERS_DIR / name
     with tempfile.NamedTemporaryFile(suffix=Path(file.filename or "").suffix) as temp:
         shutil.copyfileobj(file.file, temp)
         temp.flush()
         result = subprocess.run(
             ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", temp.name, "-frames:v", "1",
              "-map_metadata", "-1", "-vf", "scale='min(1600,iw)':-2", "-q:v", "2",
-             str(config.COVERS_DIR / name)],
+             str(target)],
             capture_output=True,
         )
-    if result.returncode != 0 or not (config.COVERS_DIR / name).exists():
+    if result.returncode != 0 or not target.exists():
         raise HTTPException(422, "This file couldn't be read as an image. Try a JPG or PNG.")
-    remove_cover(project_id)
-    store.update_project(project_id, {"cover": name})
+    if store.update_project(project_id, {"cover": name}) is None:
+        target.unlink(missing_ok=True)
+        raise HTTPException(404, "Project not found.")
+    if old_cover and old_cover != name:
+        (config.COVERS_DIR / old_cover).unlink(missing_ok=True)
     return {"cover": name}
 
 
@@ -279,19 +367,32 @@ def transcribe_lyrics(request: TranscribeRequest) -> dict:
         )
     except lyrics.TranscriptionError as error:
         raise HTTPException(500, str(error)) from error
-    saved = {"words": words, "trim_start": start, "trim_end": end, "edited": False}
-    old = require_project(project["id"]).get("lyrics")
-    if old and old["trim_start"] <= start and old["trim_end"] >= end:
-        # Redoing one section keeps the lyrics already made for the rest of the song.
-        saved = lyrics.replace_section(old, words, start, end)
-    store.update_project(project["id"], {"lyrics": saved})
-    return saved
+    result_holder: dict = {}
+
+    def apply(project_doc: dict) -> None:
+        old = project_doc.get("lyrics")
+        saved = {"words": words, "trim_start": start, "trim_end": end, "edited": False}
+        if old and old["trim_start"] <= start and old["trim_end"] >= end:
+            if _trim_key(old["trim_start"], old["trim_end"]) != _trim_key(start, end):
+                _snapshot_lyrics(project_doc, old)
+            # Redoing one section keeps the lyrics already made for the rest of the song.
+            saved = lyrics.replace_section(old, words, start, end)
+        elif old:
+            _snapshot_lyrics(project_doc, old)
+        project_doc["lyrics"] = saved
+        _snapshot_lyrics(project_doc, saved)
+        result_holder["saved"] = saved
+
+    if store.mutate_project(project["id"], apply) is None:
+        raise HTTPException(404, "Project not found.")
+    return result_holder["saved"]
 
 
 class Word(BaseModel):
     word: str
     start: float = Field(ge=0)
     end: float
+    confidence: float | None = Field(default=None, ge=0, le=1)
 
 
 class SaveLyricsRequest(BaseModel):
@@ -305,16 +406,32 @@ class SaveLyricsRequest(BaseModel):
 @api.post("/lyrics/save")
 def save_lyrics(request: SaveLyricsRequest) -> dict:
     require_project(request.project_id)
+    if request.trim_end <= request.trim_start:
+        raise HTTPException(422, "The lyrics section must have a positive length.")
     length = request.trim_end - request.trim_start
     if any(not w.start < w.end <= length + 0.01 for w in request.words):
         raise HTTPException(422, "A word's timing falls outside the selected section.")
     saved = {
-        "words": [w.model_dump() for w in sorted(request.words, key=lambda w: w.start)],
+        "words": [
+            w.model_dump(exclude_none=True)
+            for w in sorted(request.words, key=lambda w: w.start)
+        ],
         "trim_start": request.trim_start,
         "trim_end": request.trim_end,
         "edited": True,
     }
-    store.update_project(request.project_id, {"lyrics": saved})
+
+    def apply(project_doc: dict) -> None:
+        old = project_doc.get("lyrics")
+        if old and _trim_key(old["trim_start"], old["trim_end"]) != _trim_key(
+            request.trim_start, request.trim_end
+        ):
+            _snapshot_lyrics(project_doc, old)
+        project_doc["lyrics"] = saved
+        _snapshot_lyrics(project_doc, saved)
+
+    if store.mutate_project(request.project_id, apply) is None:
+        raise HTTPException(404, "Project not found.")
     return saved
 
 
@@ -449,6 +566,7 @@ class Shot(BaseModel):
     reverse: bool | None = None
     freeze: bool | None = None
     filter: str | None = None
+    pan_x: float | None = None
 
 
 class Variation(BaseModel):
@@ -466,7 +584,10 @@ class Variation(BaseModel):
     phosphor_scheme: str | None = None
     phosphor_mode: str | None = None
     phosphor_density: str | None = None
+    flash_mode: str | None = None
+    flash_glow: float | None = None
     filter_intensity: float | None = None
+    starred: bool | None = None
     shots: list[Shot]
 
 
@@ -479,25 +600,34 @@ class Variations(BaseModel):
 def save_variations(project_id: str, body: Variations) -> dict:
     """The versions on screen, so a render matches the preview."""
     require_project(project_id)
-    looks = set(complete({})["caption_styles"]) | {
-        "bold", "minimal", "karaoke", "neon", "label", "poster",
-        "film", "marker", "signal", "wire", "typed",
-    }
     saved = []
     for item in body.variations:
-        if item.look not in looks:
-            raise HTTPException(422, "Unknown caption style.")
-        saved.append(item.model_dump())
+        if item.look not in VALID_LOOKS:
+            raise HTTPException(422, f"Unknown caption style: {item.look}")
+        saved.append(item.model_dump(exclude_none=True))
     active = min(body.active, max(0, len(saved) - 1))
-    store.update_project(project_id, {"variations": saved, "active_variation": active})
+
+    def apply(project_doc: dict) -> None:
+        project_doc["variations"] = saved
+        project_doc["active_variation"] = active
+        _snapshot_variations(
+            project_doc,
+            project_doc.get("trim_start"),
+            project_doc.get("trim_end"),
+            saved,
+            active,
+        )
+
+    if store.mutate_project(project_id, apply) is None:
+        raise HTTPException(404, "Project not found.")
     return {"variations": saved, "active": active}
 
 
 @api.put("/projects/{project_id}/clips")
 def set_excluded_clips(project_id: str, choice: ClipChoice) -> dict:
     """Stores what's left out, so clips added later are included by default."""
-    require_project(project_id)
-    store.update_project(project_id, {"excluded_clips": choice.excluded})
+    if store.update_project(project_id, {"excluded_clips": choice.excluded}) is None:
+        raise HTTPException(404, "Project not found.")
     return {"excluded": choice.excluded}
 
 

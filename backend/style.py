@@ -42,7 +42,7 @@ class Style(BaseModel):
     bar_mode: Literal["cinematic", "subtle"] = "cinematic"
     video_filter: Literal[
         "none", "teal", "golden", "midnight", "matte", "digicam", "vhs",
-        "dots", "godrays", "monitor", "bw", "film", "phosphor",
+        "dots", "godrays", "monitor", "bw", "flash", "film", "phosphor",
         # legacy aliases kept for backward compatibility with older projects
         "mono", "noir", "warm", "cool", "dream", "fade", "punch", "sepia",
     ] = "none"
@@ -52,6 +52,8 @@ class Style(BaseModel):
     phosphor_scheme: Literal["green", "amber", "cyan", "pink", "blue", "mono"] = "green"
     phosphor_mode: Literal["dot", "crt", "dither"] = "dot"
     phosphor_density: Literal["fine", "med", "bold"] = "med"
+    flash_mode: Literal["noir", "trix", "strobe"] = "noir"
+    flash_glow: float = Field(0.72, ge=0.0, le=1.0)
     filter_intensity: float = Field(1.0, ge=0.0, le=1.0)
     grain: int = Field(0, ge=0, le=100)  # percent
     vignette: bool = False

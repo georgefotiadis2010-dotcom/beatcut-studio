@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   IN_BROWSER,
   saveLyrics,
@@ -111,6 +111,17 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
     step: 'Starting…',
   })
   const [error, setError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const projectIdRef = useRef(project.id)
+  projectIdRef.current = project.id
+  const lastLocalLyricsRef = useRef<Lyrics | null>(project.lyrics ?? null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const fail = (e: unknown) => {
     const msg = e instanceof Error ? e.message : String(e)
@@ -145,11 +156,22 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
 
   // Reset local editor state cleanly when switching projects.
   useEffect(() => {
+    lastLocalLyricsRef.current = project.lyrics ?? null
     setLyrics(project.lyrics ?? null)
     setUndoStack([])
     setTimeline(null)
     setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
+
+  // Sync external lyrics updates for the same project (e.g. restored from a trim snapshot).
+  useEffect(() => {
+    if (project.lyrics === undefined && lastLocalLyricsRef.current === null) return
+    if (project.lyrics === lastLocalLyricsRef.current) return
+    lastLocalLyricsRef.current = project.lyrics ?? null
+    setLyrics(project.lyrics ?? null)
+    setTimeline(null)
+  }, [project.lyrics])
 
   // Listen to both legacy string step events and structured progress events.
   useEffect(() => {
@@ -184,12 +206,21 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
   })
 
   function commitLyrics(next: Lyrics, pushUndo = true) {
+    const targetId = project.id
     if (pushUndo) {
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), lyrics])
     }
+    lastLocalLyricsRef.current = next
     setLyrics(next)
     onChange?.(next)
-    saveLyrics(project.id, next).then(() => setError(null), fail)
+    saveLyrics(targetId, next).then(
+      () => {
+        if (mountedRef.current && projectIdRef.current === targetId) setError(null)
+      },
+      (e) => {
+        if (mountedRef.current && projectIdRef.current === targetId) fail(e)
+      },
+    )
   }
 
   function undo() {
@@ -210,19 +241,22 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
 
   async function run() {
     if (!confirmReplace()) return
+    const targetId = project.id
     setBusy(true)
     setError(null)
     setProgressInfo({ phase: IN_BROWSER ? 'decode' : 'transcribe', progress: 0, step: IN_BROWSER ? 'Decoding audio…' : 'Transcribing…' })
     try {
-      const next = await transcribe(project.id, model, wholeSong)
+      const next = await transcribe(targetId, model, wholeSong)
+      if (!mountedRef.current || projectIdRef.current !== targetId) return
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), lyrics])
+      lastLocalLyricsRef.current = next
       setLyrics(next)
       onChange?.(next)
       if (next.words.length) setTimeline({ word: null })
     } catch (e) {
-      fail(e)
+      if (mountedRef.current && projectIdRef.current === targetId) fail(e)
     } finally {
-      setBusy(false)
+      if (mountedRef.current && projectIdRef.current === targetId) setBusy(false)
     }
   }
 
@@ -237,6 +271,7 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
   }
 
   async function applyPastedLyrics() {
+    const targetId = project.id
     const start = pasteWholeSong ? 0 : trim.start
     const end = pasteWholeSong ? project.duration_sec : trim.end
     if (!pasteText.trim()) {
@@ -252,7 +287,8 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
       step: IN_BROWSER ? 'Decoding audio…' : 'Listening for the pasted words…',
     })
     try {
-      const heard = await transcribe(project.id, model, pasteWholeSong)
+      const heard = await transcribe(targetId, model, pasteWholeSong)
+      if (!mountedRef.current || projectIdRef.current !== targetId) return
       const length = end - start
       const heardWords =
         heard.trim_start === start
@@ -273,6 +309,7 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
       commitLyrics({ words, trim_start: start, trim_end: end, edited: true })
       setTimeline({ word: null })
     } catch (e) {
+      if (!mountedRef.current || projectIdRef.current !== targetId) return
       const fallback = alignPlainLyrics(pasteText, start, end)
       if (!fallback.length) {
         fail(e)
@@ -283,7 +320,7 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
       setError('The song could not be heard clearly, so the pasted words were spread across the section. Open the timeline to place them.')
       setTimeline({ word: null })
     } finally {
-      setBusy(false)
+      if (mountedRef.current && projectIdRef.current === targetId) setBusy(false)
     }
   }
 

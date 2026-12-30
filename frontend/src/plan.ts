@@ -176,6 +176,8 @@ export function iterateFromWinner(
     phosphor_scheme: winner.phosphor_scheme,
     phosphor_mode: winner.phosphor_mode,
     phosphor_density: winner.phosphor_density,
+    flash_mode: winner.flash_mode,
+    flash_glow: winner.flash_glow,
     filter_intensity: winner.filter_intensity,
     starred: false,
     shots: shotsFor(footage, lengths),

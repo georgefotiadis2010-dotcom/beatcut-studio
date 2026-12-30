@@ -13,25 +13,80 @@ import { buildBeatPlan, captionWords, FPS, lookFor, pickSlices, toFrames } from 
 import { customTimeline, shotDurations } from '../shots'
 import { Cancelled, renderVideo, toJpeg } from './render'
 import * as store from './store'
-import type { Recipe, StoredClip, StoredProject, StoredVideo } from './store'
+import type { Recipe, StoredClip, StoredProject, StoredVideo, TrimSnapshot } from './store'
 
 const DEFAULT_STYLE: Style = {
   cut_density: '2', hook_text: '', more_hooks: [], hook_size: 84, hook_position: 'top',
+  hook_duration: 0,
   caption_styles: ['blur', 'brat', 'bold'], show: 'lyrics', text_color: '#ffffff', accent: '#ffffff',
-  invert: false, lyric_scale: 1, safe_zone: true,
+  invert: false, text_shadow: false, text_shadow_amount: 0.35, lyric_scale: 1, lyric_position: 'center', safe_zone: true,
   beat_zoom: true, dark_overlay: 10, bars: false, bar_mode: 'cinematic',
   video_filter: 'none', dots_size: DEFAULT_DOTS_SIZE, dots_color: DEFAULT_DOTS_COLOR,
   monitor_scheme: DEFAULT_MONITOR_SCHEME, phosphor_scheme: 'green',
-  phosphor_mode: 'dot', phosphor_density: 'med', filter_intensity: 1,
+  phosphor_mode: 'dot', phosphor_density: 'med', flash_mode: 'noir', flash_glow: 0.72, filter_intensity: 1,
   grain: 0, vignette: false,
   ending: false, ending_text: '', ending_seconds: 3, variant_count: 3,
   seamless_loop: false, transition: 'none', speed_ramp: false, auto_color_match: false,
 }
 
+const MAX_TRIM_SNAPSHOTS = 25
+
 const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 12)
 const extension = (name: string) => name.slice(name.lastIndexOf('.')).toLowerCase()
 const round = (n: number) => Math.round(n * 1000) / 1000
 const byName = (a: { name: string }, b: { name: string }) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+
+/** Rounded timeframe key shared with backend/main.py: `"start-end"` to 0.1s precision. */
+export const trimKey = (start: number, end: number) => {
+  const s = Math.round(start * 10) / 10 || 0
+  const e = Math.round(end * 10) / 10 || 0
+  return `${s.toFixed(1)}-${e.toFixed(1)}`
+}
+
+function writeTrimSnapshot(
+  existing: Record<string, TrimSnapshot> | undefined,
+  key: string,
+  patch: TrimSnapshot,
+): Record<string, TrimSnapshot> {
+  const next: Record<string, TrimSnapshot> = {}
+  if (existing) {
+    for (const [k, v] of Object.entries(existing)) {
+      if (k !== key) next[k] = v
+    }
+  }
+  const prev = existing?.[key]
+  next[key] = { ...prev, ...patch }
+  const keys = Object.keys(next)
+  while (keys.length > MAX_TRIM_SNAPSHOTS) {
+    const oldest = keys.shift()
+    if (oldest !== undefined) delete next[oldest]
+  }
+  return next
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) (out as Record<string, unknown>)[k] = v
+  }
+  return out
+}
+
+function completeStyle(saved?: Partial<Style> & { caption_style?: Style['caption_styles'][number] }): Style {
+  const copy = stripUndefined((saved ?? {}) as Record<string, unknown>) as Partial<Style> & {
+    caption_style?: Style['caption_styles'][number]
+  }
+  if (copy.caption_style) {
+    if (!copy.caption_styles?.length) copy.caption_styles = [copy.caption_style]
+    delete copy.caption_style
+  }
+  return { ...DEFAULT_STYLE, ...copy }
+}
+
+const withCompletedStyle = (project: StoredProject): StoredProject => ({
+  ...project,
+  style: completeStyle(project.style),
+})
 
 /** Ask the browser not to clear BeatCut's files when it runs low on space. */
 const keepFiles = () => void navigator.storage?.persist?.().catch(() => {})
@@ -39,7 +94,7 @@ const keepFiles = () => void navigator.storage?.persist?.().catch(() => {})
 async function requireProject(id: string): Promise<StoredProject> {
   const project = await store.get('projects', id)
   if (!project) throw new Error('Project not found.')
-  return { ...project, style: { ...DEFAULT_STYLE, ...project.style } }
+  return withCompletedStyle(project)
 }
 
 async function requireFile(id: string): Promise<Blob> {
@@ -91,7 +146,10 @@ async function addSong(file: File): Promise<StoredProject> {
 async function openProject(id: string): Promise<StoredProject> {
   const project = await requireProject(id)
   register(`audio/${id}`, await requireFile(`audio/${id}`))
-  if (project.cover) register(`cover/${project.cover}`, await requireFile(`cover/${project.cover}`))
+  if (project.cover) {
+    const cover = await store.get('files', `cover/${project.cover}`)
+    if (cover) register(`cover/${project.cover}`, cover.file)
+  }
   return project
 }
 
@@ -108,7 +166,7 @@ async function deleteProject(id: string) {
 }
 
 async function setCover(id: string, file: File) {
-  const old = (await requireProject(id)).cover
+  await requireProject(id)
   let image: ImageBitmap
   try {
     image = await createImageBitmap(file)
@@ -122,9 +180,19 @@ async function setCover(id: string, file: File) {
   canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height)
   const cover = `${id}-${newId().slice(0, 6)}.jpg`, picture = await toJpeg(canvas)
   await store.put('files', { id: `cover/${cover}`, file: picture })
-  await store.updateProject(id, { cover })
+  let old: string | undefined
+  try {
+    const updated = await store.modifyProject(id, () => ({ cover }))
+    old = updated.previous.cover
+  } catch (err) {
+    await store.remove('files', `cover/${cover}`).catch(() => {})
+    throw err
+  }
   register(`cover/${cover}`, picture)
-  if (old) await store.remove('files', `cover/${old}`)
+  if (old && old !== cover) {
+    await store.remove('files', `cover/${old}`)
+    release(`cover/${old}`)
+  }
   return { cover }
 }
 
@@ -136,12 +204,27 @@ async function makeLyrics(id: string, model: WhisperModel, wholeSong: boolean): 
   if (start === null || end === null) throw new Error('Choose a section of the song first.')
   const step = (detail: string) => window.dispatchEvent(new CustomEvent('beatcut:lyrics', { detail }))
   const words = await transcribe(await requireFile(`audio/${id}`), start, end, model, step)
-  let lyrics: Lyrics = { words, trim_start: start, trim_end: end, edited: false }
-  const old = (await requireProject(id)).lyrics
-  // Redoing one section keeps the lyrics already made for the rest of the song.
-  if (old && old.trim_start <= start && old.trim_end >= end) lyrics = replaceSection(old, words, start, end)
-  await store.updateProject(id, { lyrics })
-  return lyrics
+  const fresh: Lyrics = { words, trim_start: start, trim_end: end, edited: false }
+  let saved: Lyrics = fresh
+  await store.modifyProject(id, (current) => {
+    const old = current.lyrics
+    // Redoing one section keeps the lyrics already made for the rest of the song.
+    saved = old && old.trim_start <= start && old.trim_end >= end ? replaceSection(old, words, start, end) : fresh
+    let snapshots = current.trim_snapshots
+    const savedKey = trimKey(saved.trim_start, saved.trim_end)
+    if (old) {
+      const oldKey = trimKey(old.trim_start, old.trim_end)
+      if (oldKey !== savedKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: old })
+    }
+    snapshots = writeTrimSnapshot(snapshots, savedKey, { lyrics: saved })
+    const activeKey = current.trim_start !== null && current.trim_end !== null ? trimKey(current.trim_start, current.trim_end) : null
+    const oldMatchesActive = Boolean(old && activeKey && trimKey(old.trim_start, old.trim_end) === activeKey)
+    const shouldReplaceActive = wholeSong || !activeKey || activeKey === trimKey(start, end) || !oldMatchesActive
+    return shouldReplaceActive
+      ? { lyrics: saved, trim_snapshots: snapshots }
+      : { trim_snapshots: snapshots }
+  })
+  return saved
 }
 
 // --- Clips ------------------------------------------------------------------
@@ -337,6 +420,8 @@ async function start(id: string, draft: boolean) {
           phosphor_scheme: chosen.phosphor_scheme ?? style.phosphor_scheme ?? 'green',
           phosphor_mode: chosen.phosphor_mode ?? style.phosphor_mode ?? 'dot',
           phosphor_density: chosen.phosphor_density ?? style.phosphor_density ?? 'med',
+          flash_mode: chosen.flash_mode ?? style.flash_mode ?? 'noir',
+          flash_glow: chosen.flash_glow ?? style.flash_glow ?? 0.72,
           filter_intensity: chosen.filter_intensity ?? style.filter_intensity ?? 1,
           show: chosen.show ?? style.show,
         }
@@ -521,21 +606,93 @@ export async function handle(method: string, path: string, body: any): Promise<u
       return setCover(id, body.get('file'))
     case 'PUT projects':
       switch (action) {
-        case 'name':
-          await store.updateProject(id, { name: body.name.slice(0, 100) })
-          return { id, name: body.name }
-        case 'trim':
-          return store.updateProject(id, { trim_start: body.start, trim_end: body.end })
-        case 'tempo':
-          return store.updateProject(id, scaleTempo((await requireProject(id)).detected, body.factor))
-        case 'style':
-          return (await store.updateProject(id, { style: body })).style
-        case 'clips':
-          await store.updateProject(id, { excluded_clips: body.excluded })
-          return body
-        case 'variations':
-          await store.updateProject(id, { variations: body.variations, active_variation: body.active })
-          return body
+        case 'name': {
+          const name = String(body.name ?? '').slice(0, 100)
+          await store.modifyProject(id, () => ({ name }))
+          return { id, name }
+        }
+        case 'trim': {
+          const { project } = await store.modifyProject(id, (current) => {
+            const rawStart = Number(body.start)
+            const rawEnd = Number(body.end)
+            if (
+              !Number.isFinite(rawStart) || !Number.isFinite(rawEnd)
+              || rawStart < 0 || rawStart >= rawEnd || rawEnd > current.duration_sec + 0.05
+            ) {
+              throw new Error('The trim must sit inside the song.')
+            }
+            const start = rawStart
+            const end = Math.min(rawEnd, current.duration_sec)
+            if (start >= end) throw new Error('The trim must sit inside the song.')
+            const oldKey = current.trim_start !== null && current.trim_end !== null
+              ? trimKey(current.trim_start, current.trim_end)
+              : null
+            const newKey = trimKey(start, end)
+            let snapshots = current.trim_snapshots
+            if (current.lyrics) {
+              const lyricsKey = trimKey(current.lyrics.trim_start, current.lyrics.trim_end)
+              snapshots = writeTrimSnapshot(snapshots, lyricsKey, { lyrics: current.lyrics })
+            }
+            if (oldKey && oldKey !== newKey && current.variations?.length) {
+              snapshots = writeTrimSnapshot(snapshots, oldKey, {
+                variations: current.variations,
+                active_variation: current.active_variation ?? 0,
+              })
+            }
+            const changes: Partial<StoredProject> = {
+              trim_start: start,
+              trim_end: end,
+              ...(snapshots ? { trim_snapshots: snapshots } : {}),
+            }
+            if (oldKey !== newKey) {
+              const restored = snapshots?.[newKey]
+              if (restored?.lyrics) changes.lyrics = restored.lyrics
+              if (restored?.variations?.length) {
+                changes.variations = restored.variations
+                changes.active_variation = Math.max(
+                  0,
+                  Math.min(restored.active_variation ?? 0, restored.variations.length - 1),
+                )
+              }
+            }
+            return changes
+          })
+          return withCompletedStyle(project)
+        }
+        case 'tempo': {
+          const { project } = await store.modifyProject(id, (current) => scaleTempo(current.detected, body.factor))
+          return withCompletedStyle(project)
+        }
+        case 'style': {
+          const incoming = stripUndefined((body ?? {}) as Record<string, unknown>) as Partial<Style>
+          const { project } = await store.modifyProject(id, (current) => ({
+            style: completeStyle({ ...current.style, ...incoming }),
+          }))
+          return project.style
+        }
+        case 'clips': {
+          const excluded = Array.isArray(body.excluded) ? body.excluded : []
+          await store.modifyProject(id, () => ({ excluded_clips: excluded }))
+          return { excluded }
+        }
+        case 'variations': {
+          const variations = Array.isArray(body.variations) ? body.variations : []
+          const active = Number.isFinite(body.active)
+            ? Math.max(0, Math.min(Math.trunc(body.active), Math.max(0, variations.length - 1)))
+            : 0
+          await store.modifyProject(id, (current) => {
+            const changes: Partial<StoredProject> = { variations, active_variation: active }
+            if (current.trim_start !== null && current.trim_end !== null && variations.length > 0) {
+              changes.trim_snapshots = writeTrimSnapshot(
+                current.trim_snapshots,
+                trimKey(current.trim_start, current.trim_end),
+                { variations, active_variation: active },
+              )
+            }
+            return changes
+          })
+          return { variations, active }
+        }
       }
       break
     case 'POST audio':
@@ -543,8 +700,22 @@ export async function handle(method: string, path: string, body: any): Promise<u
     case 'POST lyrics': {
       if (id === 'transcribe') return makeLyrics(body.project_id, body.model, body.whole_song)
       const { project_id, words, trim_start, trim_end } = body
-      const lyrics: Lyrics = { words: words.toSorted((a: { start: number }, b: { start: number }) => a.start - b.start), trim_start, trim_end, edited: true }
-      await store.updateProject(project_id, { lyrics })
+      const lyrics: Lyrics = {
+        words: (Array.isArray(words) ? words : []).toSorted((a: { start: number }, b: { start: number }) => a.start - b.start),
+        trim_start,
+        trim_end,
+        edited: true,
+      }
+      await store.modifyProject(project_id, (current) => {
+        const newKey = trimKey(trim_start, trim_end)
+        let snapshots = current.trim_snapshots
+        if (current.lyrics) {
+          const oldKey = trimKey(current.lyrics.trim_start, current.lyrics.trim_end)
+          if (oldKey !== newKey) snapshots = writeTrimSnapshot(snapshots, oldKey, { lyrics: current.lyrics })
+        }
+        snapshots = writeTrimSnapshot(snapshots, newKey, { lyrics })
+        return { lyrics, trim_snapshots: snapshots }
+      })
       return lyrics
     }
     case 'GET clips':

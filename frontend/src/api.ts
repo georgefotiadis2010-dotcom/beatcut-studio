@@ -4,6 +4,7 @@ import { lazy } from './web/lazy'
 import type {
   ActiveVideoFilter,
   DotsColorMode,
+  FlashMode,
   MonitorScheme,
   PhosphorDensity,
   PhosphorMode,
@@ -14,6 +15,7 @@ import type {
 export type {
   ActiveVideoFilter,
   DotsColorMode,
+  FlashMode,
   MonitorScheme,
   PhosphorDensity,
   PhosphorMode,
@@ -40,6 +42,12 @@ export type Lyrics = {
   trim_start: number
   trim_end: number
   edited: boolean
+}
+
+export type TrimSnapshot = {
+  lyrics?: Lyrics
+  variations?: Variation[]
+  active_variation?: number
 }
 
 export type CaptionStyle = keyof typeof captions
@@ -78,6 +86,8 @@ export type Style = {
   phosphor_scheme?: PhosphorScheme
   phosphor_mode?: PhosphorMode
   phosphor_density?: PhosphorDensity
+  flash_mode?: FlashMode
+  flash_glow?: number
   filter_intensity?: number
   grain: number
   vignette: boolean
@@ -116,6 +126,7 @@ export type Project = {
   energy_curve: number[]
   variations?: Variation[]
   active_variation?: number
+  trim_snapshots?: Record<string, TrimSnapshot>
 }
 
 export type Variation = {
@@ -133,6 +144,8 @@ export type Variation = {
   phosphor_scheme?: PhosphorScheme
   phosphor_mode?: PhosphorMode
   phosphor_density?: PhosphorDensity
+  flash_mode?: FlashMode
+  flash_glow?: number
   filter_intensity?: number
   starred?: boolean
   shots: {

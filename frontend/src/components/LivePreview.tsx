@@ -258,12 +258,14 @@ export default function LivePreview({
   const effectivePhosphor = variation.phosphor_scheme ?? style.phosphor_scheme ?? 'green'
   const effectivePhosphorMode = variation.phosphor_mode ?? style.phosphor_mode ?? 'dot'
   const effectivePhosphorDensity = variation.phosphor_density ?? style.phosphor_density ?? 'med'
+  const effectiveFlashMode = variation.flash_mode ?? style.flash_mode ?? 'noir'
+  const effectiveFlashGlow = variation.flash_glow ?? style.flash_glow ?? 0.72
   const rawIntensity = variation.filter_intensity ?? style.filter_intensity
   const effectiveSeamlessLoop = Boolean(style.seamless_loop)
   const effectiveInvert = variation.invert ?? style.invert ?? false
   const effectiveColor = variation.color ?? style.text_color ?? '#ffffff'
   const lookId = resolveLook(variation.look)
-  const filterKey = `${effectiveFilter}|${effectiveDotsColor}|${effectiveMonitorScheme}|${effectivePhosphor}|${effectivePhosphorMode}|${effectivePhosphorDensity}`
+  const filterKey = `${effectiveFilter}|${effectiveDotsColor}|${effectiveMonitorScheme}|${effectivePhosphor}|${effectivePhosphorMode}|${effectivePhosphorDensity}|${effectiveFlashMode}`
 
   const currentBarShareRef = useRef(effectiveBarShare)
   const barAnimRef = useRef({ from: effectiveBarShare, to: effectiveBarShare, start: 0 })
@@ -739,6 +741,8 @@ export default function LivePreview({
                   phosphorScheme: effectivePhosphor,
                   phosphorMode: effectivePhosphorMode,
                   phosphorDensity: effectivePhosphorDensity,
+                  flashMode: effectiveFlashMode,
+                  flashGlow: effectiveFlashGlow,
                   intensity: shotIntensity,
                 },
                 isSeamlessLastFrame ? 0 : t,

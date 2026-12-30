@@ -2,7 +2,9 @@
 
 import json
 import os
+import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import config
@@ -15,10 +17,18 @@ def _read(path: Path) -> dict:
 
 
 def _write(path: Path, items: dict) -> None:
-    # Write then swap, so a crash can't leave a half-written file.
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(items))
-    os.replace(temp, path)
+    # Write to a temp file in the same dir, fsync, then swap atomically.
+    fd, raw_temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
+    temp = Path(raw_temp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(items, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def _list(path: Path) -> list[dict]:
@@ -57,12 +67,20 @@ def save_project(project: dict) -> None:
     _save(config.PROJECTS_FILE, project)
 
 
-def update_project(project_id: str, changes: dict) -> dict:
+def mutate_project(project_id: str, updater: Callable[[dict], None]) -> dict | None:
+    """Atomically read, mutate in place, and save one project under _lock."""
     with _lock:
         projects = _read(config.PROJECTS_FILE)
-        projects[project_id].update(changes)
+        project = projects.get(project_id)
+        if project is None:
+            return None
+        updater(project)
         _write(config.PROJECTS_FILE, projects)
-        return projects[project_id]
+        return project
+
+
+def update_project(project_id: str, changes: dict) -> dict | None:
+    return mutate_project(project_id, lambda project: project.update(changes))
 
 
 def delete_project(project_id: str) -> None:

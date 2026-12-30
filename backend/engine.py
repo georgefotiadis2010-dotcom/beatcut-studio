@@ -364,6 +364,7 @@ def _look_filter(name: str | None) -> str | None:
         "godrays": "eq=brightness=0.1:contrast=0.92",
         "monitor": "eq=saturation=0.85:contrast=1.15",
         "bw": "hue=s=0,eq=contrast=1.22",
+        "flash": "hue=s=0,eq=contrast=1.55:brightness=-0.06:gamma=0.88,unsharp=5:5:0.8:3:3:0,colorbalance=bs=0.04:rs=-0.01",
         "film": "eq=contrast=1.06:saturation=0.94",
         "phosphor": "hue=s=0,eq=contrast=1.38:brightness=-0.08",
     }.get(name or "")
