@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  addWord, censor, copyWords, dragWord, mapText, MIN_WORD, pasteWords, recase, retext, settle, splitWord,
-  stripPunctuation, tapWord, withIds, withoutIds,
+  addWord, censor, copyWords, deleteWord, dragWord, mapText, MIN_WORD, pasteWords, recase, retext, settle, splitWord,
+  stripPunctuation, tapWord, toggleBreak, withIds, withoutIds,
 } from '../src/wordEdits.ts'
 
 const LENGTH = 10
@@ -123,4 +123,62 @@ test('text tools', () => {
 
 test('nothing gets shorter than the smallest word', () => {
   for (const w of dragWord(song(), 1, 'start', 20, LENGTH)) assert.ok(w.end - w.start >= MIN_WORD - 0.001)
+})
+
+test('toggleBreak is generic, no-op at index 0/out-of-bounds, and omits break_before when cleared', () => {
+  const words = song()
+  assert.equal(toggleBreak(words, 0), words)
+  assert.equal(toggleBreak(words, -1), words)
+  assert.equal(toggleBreak(words, 99), words)
+  const withB = toggleBreak(words, 2)
+  assert.equal(withB[2].break_before, true)
+  assert.equal(withB[2].id, words[2].id)
+  const cleared = toggleBreak(withB, 2)
+  assert.equal('break_before' in cleared[2], false)
+  // Also works directly on plain Word[]
+  const plainWords = [{ word: 'hello', start: 0, end: 1 }, { word: 'world', start: 1, end: 2 }]
+  assert.equal(toggleBreak(plainWords, 1)[1].break_before, true)
+  assert.equal('break_before' in toggleBreak(toggleBreak(plainWords, 1), 1)[1], false)
+})
+
+test('break_before survives split, drag, retext, copy/paste, mapText, and delete carry', () => {
+  let words = toggleBreak(song(), 2) // before 'I'
+  // split preserves break on left half only
+  const split = splitWord(make(['no', 1, 1.3], ['hello world', 1.3, 2.3]).map((w, i) => (i === 1 ? { ...w, break_before: true } : w)), 1, 1.8)
+  assert.equal(split[1].break_before, true)
+  assert.equal('break_before' in split[2], false)
+  // drag preserves break
+  const dragged = dragWord(words, 2, 'move', 0.2, LENGTH)
+  assert.equal(dragged[2].break_before, true)
+  // retext single preserves break
+  const ret = retext(words, 2, 'we')
+  assert.equal(ret[2].break_before, true)
+  // retext multi-word with newline preserves old break on first word and adds break on new lines
+  const multi = retext(words, 2, 'we are\nback home')
+  assert.deepEqual(
+    multi.slice(2).map((w) => [w.word, Boolean(w.break_before)]),
+    [['we', true], ['are', false], ['back', true], ['home', false], ["ain't", false]],
+  )
+  // deleteWord carries break onto following word
+  const afterDel = deleteWord(words, 2)
+  assert.equal(afterDel[2].word, "ain't")
+  assert.equal(afterDel[2].break_before, true)
+  // clearing via retext carries break onto following word
+  const afterClear = retext(words, 2, '   ')
+  assert.equal(afterClear[2].word, "ain't")
+  assert.equal(afterClear[2].break_before, true)
+  // deleting word 0 clears stray break_before on new word 0
+  const afterDelZero = deleteWord(toggleBreak(song(), 1), 0)
+  assert.equal('break_before' in afterDelZero[0], false)
+  // mapText carries break forward when stripping empties a word with break_before
+  const punct = mapText(
+    withIds([{ word: 'a', start: 0, end: 1 }, { word: '—', start: 1, end: 1.5, break_before: true }, { word: 'b', start: 1.5, end: 2 }]),
+    stripPunctuation,
+  )
+  assert.deepEqual(punct.map((w) => [w.word, Boolean(w.break_before)]), [['a', false], ['b', true]])
+  // copy/paste preserves break_before
+  const copied = copyWords(words, new Set([words[0].id, words[2].id]))
+  assert.equal(copied[1].break_before, true)
+  const pasted = pasteWords(song(), copied, 5, LENGTH)
+  assert.equal(pasted.words.at(-1).break_before, true)
 })

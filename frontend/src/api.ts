@@ -35,6 +35,8 @@ export type Word = {
   end: number
   /** How sure the finder was, 0 to 1. Missing once a person has checked the word. */
   confidence?: number
+  /** Force a brand-new caption group/line before this word. */
+  break_before?: boolean
 }
 
 export type Lyrics = {

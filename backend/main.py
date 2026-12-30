@@ -423,6 +423,14 @@ class Word(BaseModel):
     start: float = Field(ge=0)
     end: float
     confidence: float | None = Field(default=None, ge=0, le=1)
+    break_before: bool | None = None
+
+
+def _dump_word(word: Word) -> dict:
+    dumped = word.model_dump(exclude_none=True)
+    if not dumped.get("break_before"):
+        dumped.pop("break_before", None)
+    return dumped
 
 
 class SaveLyricsRequest(BaseModel):
@@ -443,7 +451,7 @@ def save_lyrics(request: SaveLyricsRequest) -> dict:
         raise HTTPException(422, "A word's timing falls outside the selected section.")
     saved = {
         "words": [
-            w.model_dump(exclude_none=True)
+            _dump_word(w)
             for w in sorted(request.words, key=lambda w: w.start)
         ],
         "trim_start": request.trim_start,

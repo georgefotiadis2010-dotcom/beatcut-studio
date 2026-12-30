@@ -104,7 +104,12 @@ export function captionWords({ lyrics, trim_start, trim_end }: Timed): Word[] {
   if (!lyrics || trim_start === null || trim_end === null) return []
   const shift = lyrics.trim_start - trim_start
   return lyrics.words
-    .map((w) => ({ word: w.word, start: Math.max(0, w.start + shift), end: Math.min(trim_end - trim_start, w.end + shift) }))
+    .map((w) => ({
+      word: w.word,
+      start: Math.max(0, w.start + shift),
+      end: Math.min(trim_end - trim_start, w.end + shift),
+      ...(w.break_before ? { break_before: true } : {}),
+    }))
     .filter((w) => w.end - w.start >= 0.05)
 }
 

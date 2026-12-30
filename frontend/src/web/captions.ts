@@ -188,6 +188,7 @@ export function groupWords(words: Word[], look: Pick<Look, 'size' | 'char' | 'ma
     if (
       group &&
       last &&
+      !word.break_before &&
       group.length < look.maxWords &&
       [...group, word].map((w) => w.word).join(' ').length <= maxChars &&
       word.start - last.end < 0.7 &&

@@ -777,8 +777,14 @@ export async function handle(method: string, path: string, body: any): Promise<u
     case 'POST lyrics': {
       if (id === 'transcribe') return makeLyrics(body.project_id, body.model, body.whole_song)
       const { project_id, words, trim_start, trim_end } = body
+      const cleanWord = (w: { word: string; start: number; end: number; confidence?: number; break_before?: boolean }) => {
+        const { break_before, ...rest } = w
+        return break_before ? { ...rest, break_before: true } : rest
+      }
       const lyrics: Lyrics = {
-        words: (Array.isArray(words) ? words : []).toSorted((a: { start: number }, b: { start: number }) => a.start - b.start),
+        words: (Array.isArray(words) ? words : [])
+          .map(cleanWord)
+          .toSorted((a: { start: number }, b: { start: number }) => a.start - b.start),
         trim_start,
         trim_end,
         edited: true,

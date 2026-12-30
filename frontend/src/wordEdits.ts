@@ -79,6 +79,35 @@ function splitText(text: string, share: number): [string, string] {
   return [letters.slice(0, at).join(''), letters.slice(at).join('')]
 }
 
+/** Keep `break_before` only when true so saved JSON stays clean. */
+const withBreak = <T extends Word>(word: T, hasBreak: boolean | undefined): T => {
+  if (hasBreak) return { ...word, break_before: true }
+  const { break_before: _, ...rest } = word
+  return rest as T
+}
+
+/** Toggle a forced caption line break before `words[index]`. No-op for index <= 0 or out of bounds. */
+export function toggleBreak<T extends Word>(words: T[], index: number): T[] {
+  if (index <= 0 || index >= words.length) return words
+  const word = words[index]
+  return words.with(index, withBreak(word, !word.break_before))
+}
+
+/** Delete a word, carrying its `break_before` onto the next word so a forced line break isn't lost. */
+export function deleteWord<T extends Word>(words: T[], index: number): T[] {
+  const removed = words[index]
+  if (!removed) return words
+  const next = words.toSpliced(index, 1)
+  if (!next.length) return next
+  if (index === 0) {
+    return next[0].break_before ? next.with(0, withBreak(next[0], false)) : next
+  }
+  if (removed.break_before && index < next.length && !next[index].break_before) {
+    return next.with(index, { ...next[index], break_before: true })
+  }
+  return next
+}
+
 /** Split at the playhead when it is inside the word, otherwise down the middle. */
 export function splitWord(words: TimedWord[], index: number, playhead: number): TimedWord[] {
   const word = words[index]
@@ -89,7 +118,7 @@ export function splitWord(words: TimedWord[], index: number, playhead: number): 
   return words.toSpliced(
     index,
     1,
-    { id: word.id, word: left, start: word.start, end: at },
+    { id: word.id, word: left, start: word.start, end: at, ...(word.break_before ? { break_before: true } : {}) },
     { id: nextId++, word: right, start: at, end: word.end },
   )
 }
@@ -133,7 +162,12 @@ export function copyWords(words: TimedWord[], ids: Set<number>): Word[] {
   const picked = words.filter((word) => ids.has(word.id))
   if (!picked.length) return []
   const from = picked[0].start
-  return picked.map(({ word, start, end }) => ({ word, start: round(start - from), end: round(end - from) }))
+  return picked.map(({ word, start, end, break_before }) => ({
+    word,
+    start: round(start - from),
+    end: round(end - from),
+    ...(break_before ? { break_before: true } : {}),
+  }))
 }
 
 /**
@@ -153,7 +187,12 @@ export function pasteWords(
   }
   const pasted = withIds(
     copied
-      .map((word) => ({ word: word.word, start: round(at + word.start), end: round(Math.min(length, at + word.end)) }))
+      .map((word) => ({
+        word: word.word,
+        start: round(at + word.start),
+        end: round(Math.min(length, at + word.end)),
+        ...(word.break_before ? { break_before: true } : {}),
+      }))
       .filter((word) => word.end - word.start >= MIN_WORD - 0.001),
   )
   if (!pasted.length) return null
@@ -163,24 +202,37 @@ export function pasteWords(
   return { words: settle([...before, ...pasted, ...after], length), ids: pasted.map((word) => word.id) }
 }
 
-/** Change a word's text. Several words typed in one box share its time; none removes it. */
+/** Change a word's text. Several words typed in one box share its time (newlines force breaks); none removes it. */
 export function retext(words: TimedWord[], index: number, text: string): TimedWord[] {
   const old = words[index]
   if (!old) return words
-  const parts = text.split(/\s+/).filter(Boolean)
-  if (!parts.length) return words.toSpliced(index, 1)
-  if (parts.length === 1) {
-    if (parts[0] === old.word) return words
+  const tokens: { word: string; lineStart: boolean }[] = []
+  text.split(/\r?\n/).forEach((line, lineIdx) => {
+    const lineParts = line.trim().split(/\s+/).filter(Boolean)
+    lineParts.forEach((word, wordIdx) => {
+      tokens.push({ word, lineStart: lineIdx > 0 && wordIdx === 0 })
+    })
+  })
+  if (!tokens.length) return deleteWord(words, index)
+  if (tokens.length === 1) {
+    if (tokens[0].word === old.word) return words
     // Someone has checked this word now, so it no longer counts as a guess.
     const { confidence: _, ...rest } = old
-    return words.with(index, { ...rest, word: parts[0] })
+    return words.with(index, { ...rest, word: tokens[0].word })
   }
-  const letters = parts.reduce((sum, part) => sum + part.length + 1, 0)
+  const letters = tokens.reduce((sum, part) => sum + part.word.length + 1, 0)
   let at = old.start
-  const shared = parts.map((word, i) => {
+  const shared = tokens.map((part, i) => {
     const start = at
-    at = i === parts.length - 1 ? old.end : at + ((old.end - old.start) * (word.length + 1)) / letters
-    return { id: i ? nextId++ : old.id, word, start: round(start), end: round(at) }
+    at = i === tokens.length - 1 ? old.end : at + ((old.end - old.start) * (part.word.length + 1)) / letters
+    const hasBreak = (i === 0 ? old.break_before : part.lineStart) || undefined
+    return {
+      id: i ? nextId++ : old.id,
+      word: part.word,
+      start: round(start),
+      end: round(at),
+      ...(hasBreak ? { break_before: true } : {}),
+    }
   })
   return words.toSpliced(index, 1, ...shared)
 }
@@ -218,15 +270,31 @@ export function tapWord(
 
 export type LetterCase = 'lower' | 'title' | 'upper'
 
-/** Change words by a rule, all of them or only the given ones. Emptied words are dropped. */
+/** Change words by a rule, all of them or only the given ones. Emptied words are dropped, carrying breaks forward. */
 export function mapText(words: TimedWord[], change: (text: string) => string, only?: Set<number>): TimedWord[] {
-  return words
-    .map((word) => {
-      if (only && !only.has(word.id)) return word
-      const text = change(word.word)
-      return text === word.word ? word : { ...word, word: text }
-    })
-    .filter((word) => word.word)
+  const out: TimedWord[] = []
+  let carryBreak = false
+  for (const word of words) {
+    const nextWord = only && !only.has(word.id)
+      ? word
+      : (() => {
+          const text = change(word.word)
+          return text === word.word ? word : { ...word, word: text }
+        })()
+    if (!nextWord.word) {
+      if (out.length > 0 && nextWord.break_before) carryBreak = true
+      continue
+    }
+    if (carryBreak && !nextWord.break_before) {
+      out.push({ ...nextWord, break_before: true })
+    } else if (out.length === 0 && nextWord.break_before) {
+      out.push(withBreak(nextWord, false))
+    } else {
+      out.push(nextWord)
+    }
+    carryBreak = false
+  }
+  return out
 }
 
 export const recase = (mode: LetterCase) => (text: string) =>

@@ -1,5 +1,6 @@
 import {
   CircleAlert,
+  CornerDownLeft,
   Hand,
   Minus,
   Pause,
@@ -18,6 +19,7 @@ import {
   addWord,
   censor,
   copyWords,
+  deleteWord,
   dragWord,
   mapText,
   pasteWords,
@@ -27,6 +29,7 @@ import {
   splitWord,
   stripPunctuation,
   tapWord,
+  toggleBreak,
   withIds,
   withoutIds,
   type DragEdge,
@@ -618,6 +621,14 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
   // ---- Toolbar --------------------------------------------------------------
 
   const canSplit = index >= 0 && words[index].end - words[index].start >= 0.1
+  const canBreak = index > 0 && !tap
+  const isBroken = index > 0 && Boolean(words[index]?.break_before)
+
+  function toggleWordBreak() {
+    if (!canBreak) return
+    saveDraft()
+    change(toggleBreak(live.current, index))
+  }
 
   function split() {
     if (!canSplit) return
@@ -643,7 +654,10 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
   function remove() {
     if (!picked.size) return
     saveDraft()
-    const next = live.current.filter((word) => !picked.has(word.id))
+    let next = live.current
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (picked.has(next[i].id)) next = deleteWord(next, i)
+    }
     change(next)
     const after = next.find((word) => word.start >= now.current - 0.001)
     select(after ? [after.id] : [])
@@ -781,6 +795,7 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
       else if (command) return
       else if (key === ' ') run(togglePlay)
       else if (key === 'enter' && target?.closest('[data-tool]')) return
+      else if (key === 'enter' && event.shiftKey) run(toggleWordBreak)
       else if (key === 'enter') run(() => edit())
       else if (key === 'backspace' || key === 'delete') run(remove)
       else if (key === 'escape') run(() => (selected.size ? select([]) : close()))
@@ -792,6 +807,7 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
         if (target?.tagName !== 'INPUT') run(() => moveRow(key === 'arrowdown'))
       } else if (key === 's') run(split)
       else if (key === 'a') run(add)
+      else if (key === 'b') run(toggleWordBreak)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -1013,6 +1029,28 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
           <button
             type="button"
             data-tool
+            aria-pressed={isBroken}
+            title={
+              index === 0
+                ? 'A line break goes before a word (not the first word)'
+                : 'Force a new caption line before this word (B / Shift+Enter)'
+            }
+            disabled={!canBreak}
+            onClick={toggleWordBreak}
+            className={`flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[12px] font-medium transition-colors ${
+              isBroken
+                ? 'border-[#00c884]/55 bg-[#00c884]/15 text-[#00c884] hover:bg-[#00c884]/22'
+                : canBreak
+                  ? 'border-white/[0.1] bg-[#1c1c20] text-white hover:bg-[#2a2a30]'
+                  : 'cursor-default border-transparent text-white/25'
+            }`}
+          >
+            <CornerDownLeft size={12} aria-hidden />
+            Break
+          </button>
+          <button
+            type="button"
+            data-tool
             title="Add a word (A)"
             disabled={!!tap}
             onClick={add}
@@ -1196,20 +1234,35 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
                 seenWidth={seen.width}
               />
 
-              {/* Word blocks */}
+              {/* Word blocks + crisp vertical line-break markers */}
               {shown.map(({ word, index: at }) => {
                 const left = (word.start - view.from) * scale
                 const size = (word.end - word.start) * scale
-                return inSight(left, left + size) ? (
-                  <Block
-                    key={word.id}
-                    word={word}
-                    tone={at % TONES.length}
-                    on={word.id === focus || (!playing && selected.has(word.id))}
-                    left={left}
-                    width={size}
-                  />
-                ) : null
+                if (!inSight(left, left + size)) return null
+                const broken = at > 0 && Boolean(word.break_before)
+                return (
+                  <div key={word.id}>
+                    {broken && (
+                      <div
+                        aria-hidden
+                        style={{ left: left - 1, top: BLOCK_TOP - 10, height: BLOCK_HEIGHT + 10 }}
+                        className="pointer-events-none absolute z-[15] border-l-2 border-dashed border-[#00c884]/90"
+                      >
+                        <span className="absolute -top-0.5 left-0.5 inline-flex items-center gap-0.5 rounded bg-[#00c884] px-1 py-[1px] text-[7.5px] font-bold tracking-[0.04em] text-[#05140e] uppercase shadow-sm">
+                          <CornerDownLeft size={7} aria-hidden />
+                          Brk
+                        </span>
+                      </div>
+                    )}
+                    <Block
+                      word={word}
+                      tone={at % TONES.length}
+                      on={word.id === focus || (!playing && selected.has(word.id))}
+                      left={left}
+                      width={size}
+                    />
+                  </div>
+                )
               })}
 
               {/* Hover scrub preview line + timecode */}
@@ -1264,15 +1317,43 @@ export default function WordTimeline({ buffer, lyrics, range, openAt, onSave, on
             className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#0c0c0e] px-3.5 py-3.5 md:flex-none md:basis-1/2 md:border-r md:border-white/[0.08]"
           >
             {shown.length ? (
-              <div className="flex flex-wrap gap-x-[7px] gap-y-[7px]">
-                {shown.map(({ word, index: at }) => (
-                  <Chip
-                    key={word.id}
-                    word={word}
-                    tone={at % TONES.length}
-                    on={word.id === focus || (!playing && !tap && selected.has(word.id))}
-                  />
-                ))}
+              <div className="flex flex-wrap items-center gap-x-[7px] gap-y-[7px]">
+                {shown.map(({ word, index: at }) => {
+                  const broken = at > 0 && Boolean(word.break_before)
+                  return (
+                    <span key={word.id} className="contents">
+                      {broken && (
+                        <span className="my-0.5 flex w-full items-center gap-1.5" aria-label="Line break">
+                          <span className="h-px flex-1 border-t border-dashed border-[#00c884]/40" aria-hidden />
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#00c884]/40 bg-[#00c884]/10 px-1.5 py-[1px] text-[8.5px] font-semibold tracking-[0.08em] text-[#00c884] uppercase">
+                            <CornerDownLeft size={8.5} aria-hidden />
+                            Break
+                            <button
+                              type="button"
+                              data-tool
+                              aria-label={`Remove break before ${word.word}`}
+                              title="Remove line break"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                saveDraft()
+                                change(toggleBreak(live.current, at))
+                              }}
+                              className="ml-0.5 text-[#00c884]/80 transition hover:text-white"
+                            >
+                              <X size={9} aria-hidden />
+                            </button>
+                          </span>
+                          <span className="h-px flex-1 border-t border-dashed border-[#00c884]/40" aria-hidden />
+                        </span>
+                      )}
+                      <Chip
+                        word={word}
+                        tone={at % TONES.length}
+                        on={word.id === focus || (!playing && !tap && selected.has(word.id))}
+                      />
+                    </span>
+                  )
+                })}
               </div>
             ) : (
               <p className="px-1 py-2 text-[13px] text-white/50">

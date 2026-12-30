@@ -62,7 +62,7 @@ function normalizeTokens(words: Word[]): Word[] {
       repeatCount = 0
       lastNorm = norm
     }
-    out.push({ word: text, start, end })
+    out.push({ word: text, start, end, ...(item.break_before ? { break_before: true } : {}) })
   }
   return out
 }
@@ -89,7 +89,7 @@ export function cleanWords(words: Word[], length: number): Word[] {
     const rs = round(start)
     const re = round(end)
     if (re <= rs) continue
-    cleaned.push({ word, start: rs, end: re })
+    cleaned.push({ word, start: rs, end: re, ...(item.break_before ? { break_before: true } : {}) })
   }
   return cleaned
 }

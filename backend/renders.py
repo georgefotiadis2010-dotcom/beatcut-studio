@@ -103,7 +103,10 @@ def _caption_words(project: dict) -> list[dict]:
     for word in lyrics["words"]:
         start, end = max(0.0, word["start"] + shift), min(length, word["end"] + shift)
         if end - start >= 0.05:
-            words.append({"word": word["word"], "start": start, "end": end})
+            entry = {"word": word["word"], "start": start, "end": end}
+            if word.get("break_before"):
+                entry["break_before"] = True
+            words.append(entry)
     return words
 
 

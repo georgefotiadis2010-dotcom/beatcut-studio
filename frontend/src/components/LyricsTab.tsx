@@ -1,5 +1,6 @@
 import {
   AlignLeft,
+  CornerDownLeft,
   Download,
   FileUp,
   LoaderCircle,
@@ -19,6 +20,7 @@ import {
   type WhisperModel,
 } from '../api'
 import { alignKnownLyrics, alignPlainLyrics, exportLrc, exportSrt, groupLyricPhrases, importLyrics } from '../lyrics'
+import { toggleBreak } from '../wordEdits'
 import WordTimeline from './WordTimeline'
 import { formatTime, type Trim } from '../trim'
 import { cancelTranscription, type LyricsProgress } from '../web/lyrics'
@@ -104,6 +106,7 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
   const [pasteWholeSong, setPasteWholeSong] = useState(false)
   /** The word timeline when open, and the word it opens on. */
   const [timeline, setTimeline] = useState<{ word: number | null } | null>(null)
+  const [selectedWord, setSelectedWord] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [progressInfo, setProgressInfo] = useState<LyricsProgress>({
     phase: 'decode',
@@ -141,14 +144,26 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing])
 
-  // The words in this section, kept in lines so they can be read like lyrics.
+  // The words in this section, kept in lines (always starting a new line at explicit break_before words).
   const lines = useMemo(() => {
     if (!lyrics) return []
     const from = trim.start - lyrics.trim_start
     const to = trim.end - lyrics.trim_start
     let index = 0
-    return groupLyricPhrases(lyrics.words)
-      .map((line) => line.map((word) => ({ word, index: index++ })))
+    const broken: { word: Lyrics['words'][number]; index: number }[][] = []
+    for (const phrase of groupLyricPhrases(lyrics.words)) {
+      let current: { word: Lyrics['words'][number]; index: number }[] = []
+      for (const word of phrase) {
+        const idx = index++
+        if (current.length > 0 && idx > 0 && word.break_before) {
+          broken.push(current)
+          current = []
+        }
+        current.push({ word, index: idx })
+      }
+      if (current.length) broken.push(current)
+    }
+    return broken
       .map((line) => line.filter(({ word }) => word.end > from + 0.01 && word.start < to - 0.01))
       .filter((line) => line.length)
   }, [lyrics, trim.start, trim.end])
@@ -160,6 +175,7 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
     setLyrics(project.lyrics ?? null)
     setUndoStack([])
     setTimeline(null)
+    setSelectedWord(null)
     setError(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
@@ -190,20 +206,34 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
     }
   }, [])
 
-  // Keyboard undo (Cmd/Ctrl+Z) when focus isn't inside an editable text field.
+  // Keyboard shortcuts: Cmd/Ctrl+Z undo, B / Shift+Enter toggle line break before selected word.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-        const tag = (e.target as HTMLElement | null)?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return
-        if (undoStack.length === 0 || busy) return
+      if (timeline !== null || busy) return
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      const key = e.key.toLowerCase()
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && key === 'z') {
+        if (undoStack.length === 0) return
         e.preventDefault()
         undo()
+        return
+      }
+      if (!e.metaKey && !e.ctrlKey && (key === 'b' || (key === 'enter' && e.shiftKey))) {
+        if (selectedWord !== null && selectedWord > 0 && lyrics && selectedWord < lyrics.words.length) {
+          e.preventDefault()
+          toggleWordBreak(selectedWord)
+        }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
+
+  function toggleWordBreak(index: number) {
+    if (!lyrics || index <= 0 || index >= lyrics.words.length) return
+    commitLyrics({ ...lyrics, words: toggleBreak(lyrics.words, index), edited: true })
+  }
 
   function commitLyrics(next: Lyrics, pushUndo = true) {
     const targetId = project.id
@@ -620,31 +650,101 @@ export default function LyricsTab({ project, trim, buffer, onEdit, onChange }: P
           <button
             type="button"
             disabled={busy}
-            onClick={() => setTimeline({ word: null })}
+            onClick={() => setTimeline({ word: selectedWord })}
             className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#ececec] text-[14px] font-semibold text-black transition-colors hover:bg-white disabled:opacity-40"
           >
             <Pencil size={14} aria-hidden /> Edit words and timing
           </button>
+
+          {/* Lyric Break toolbar */}
+          <div className="space-y-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] text-white/55">
+                {selectedWord !== null && lyrics?.words[selectedWord]
+                  ? `Selected: “${lyrics.words[selectedWord].word}”`
+                  : 'Click a word to add a line break'}
+              </span>
+              <button
+                type="button"
+                disabled={busy || selectedWord === null || selectedWord <= 0}
+                aria-pressed={Boolean(selectedWord !== null && selectedWord > 0 && lyrics?.words[selectedWord]?.break_before)}
+                title={
+                  selectedWord === 0
+                    ? 'A line break goes before a word (not the first word)'
+                    : 'Force a new line before the selected word (B / Shift+Enter)'
+                }
+                onClick={() => selectedWord !== null && toggleWordBreak(selectedWord)}
+                className={`inline-flex h-[24px] shrink-0 items-center gap-1 rounded-md border px-2 text-[9.5px] font-semibold tracking-[0.06em] uppercase transition disabled:opacity-35 ${
+                  selectedWord !== null && selectedWord > 0 && lyrics?.words[selectedWord]?.break_before
+                    ? 'border-[#00c884]/55 bg-[#00c884]/15 text-[#00c884] hover:bg-[#00c884]/22'
+                    : 'border-white/[0.12] bg-white/[0.04] text-white/75 hover:border-white/25 hover:text-white'
+                }`}
+              >
+                <CornerDownLeft size={10.5} aria-hidden />
+                Break
+              </button>
+            </div>
+            <p className="text-[10px] leading-snug text-white/35">
+              Breaks force a new caption line (press <kbd className="font-mono text-white/55">B</kbd> or{' '}
+              <kbd className="font-mono text-white/55">Shift+Enter</kbd>). Words after a break only appear at their own timing.
+            </p>
+          </div>
+
           <div className={busy ? 'pointer-events-none opacity-40' : ''}>
-            {lines.map((line) => (
-              <p key={line[0].index} className="flex gap-3 py-[3px] text-[15px] leading-snug">
-                <span className="w-11 shrink-0 pt-[3px] text-[11px] text-white/45 tabular-nums">
-                  {formatTime(line[0].word.start + (lyrics?.trim_start ?? 0) - trim.start)}
-                </span>
-                <span className="min-w-0">
-                  {line.map(({ word, index }) => (
-                    <button
-                      key={index}
-                      type="button"
-                      onClick={() => setTimeline({ word: index })}
-                      className="rounded px-[3px] text-white/90 transition-colors hover:bg-white/[0.14] hover:text-white"
-                    >
-                      {word.word}
-                    </button>
-                  ))}
-                </span>
-              </p>
-            ))}
+            {lines.map((line) => {
+              const first = line[0]
+              const hasBreak = Boolean(first.index > 0 && first.word.break_before)
+              return (
+                <div key={first.index}>
+                  {hasBreak && (
+                    <div className="my-1.5 flex items-center gap-2 pl-14">
+                      <span className="h-px flex-1 border-t border-dashed border-[#00c884]/40" aria-hidden />
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#00c884]/40 bg-[#00c884]/10 px-1.5 py-[1px] text-[8.5px] font-semibold tracking-[0.08em] text-[#00c884] uppercase">
+                        <CornerDownLeft size={8.5} aria-hidden />
+                        Break
+                        <button
+                          type="button"
+                          aria-label={`Remove break before ${first.word.word}`}
+                          title="Remove line break"
+                          onClick={() => toggleWordBreak(first.index)}
+                          className="ml-0.5 rounded-full text-[#00c884]/80 transition hover:text-white"
+                        >
+                          <X size={9} aria-hidden />
+                        </button>
+                      </span>
+                      <span className="h-px flex-1 border-t border-dashed border-[#00c884]/40" aria-hidden />
+                    </div>
+                  )}
+                  <p className="flex gap-3 py-[3px] text-[15px] leading-snug">
+                    <span className="w-11 shrink-0 pt-[3px] text-[11px] text-white/45 tabular-nums">
+                      {formatTime(first.word.start + (lyrics?.trim_start ?? 0) - trim.start)}
+                    </span>
+                    <span className="flex min-w-0 flex-wrap gap-x-0.5 gap-y-0.5">
+                      {line.map(({ word, index }) => {
+                        const isSelected = selectedWord === index
+                        return (
+                          <button
+                            key={index}
+                            type="button"
+                            aria-pressed={isSelected}
+                            title="Click to select · Double-click to edit timing"
+                            onClick={() => setSelectedWord(index)}
+                            onDoubleClick={() => setTimeline({ word: index })}
+                            className={`rounded px-[4px] transition-colors ${
+                              isSelected
+                                ? 'bg-[#00c884]/18 text-white ring-1 ring-[#00c884]/55'
+                                : 'text-white/90 hover:bg-white/[0.14] hover:text-white'
+                            }`}
+                          >
+                            {word.word}
+                          </button>
+                        )
+                      })}
+                    </span>
+                  </p>
+                </div>
+              )
+            })}
           </div>
         </>
       )}

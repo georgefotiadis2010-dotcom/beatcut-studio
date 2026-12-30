@@ -72,7 +72,10 @@ def clean_words(words: list[dict], length: float) -> list[dict]:
             continue
         if cleaned:
             cleaned[-1]["end"] = min(cleaned[-1]["end"], round(start, 3))
-        cleaned.append({"word": text, "start": round(start, 3), "end": round(end, 3)})
+        entry = {"word": text, "start": round(start, 3), "end": round(end, 3)}
+        if item.get("break_before"):
+            entry["break_before"] = True
+        cleaned.append(entry)
     return cleaned
 
 

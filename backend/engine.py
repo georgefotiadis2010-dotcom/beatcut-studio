@@ -114,13 +114,14 @@ def _ass_text(text: str) -> str:
 
 
 def _group_words(words: list[dict], style: dict) -> list[list[dict]]:
-    """Split words into short single-line captions, breaking at pauses and sentences."""
+    """Split words into short single-line captions, breaking at pauses, sentences and manual breaks."""
     max_chars = (WIDTH - 2 * SIDE_MARGIN) / (style["size"] * style["char"])
     groups: list[list[dict]] = []
     for word in words:
         group = groups[-1] if groups else []
         fits = (
             group
+            and not word.get("break_before")
             and len(group) < style["maxWords"]
             and len(" ".join(w["word"] for w in [*group, word])) <= max_chars
             and word["start"] - group[-1]["end"] < 0.6
